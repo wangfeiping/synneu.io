@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  第一阶段私有通信网络服务（servers/）在局域网中以明文 HTTP/WS 提供，这里允许明文访问。
+  以后为 synneu.io 配置 HTTPS 后，把 cleartextTrafficPermitted 改回 false（或删除本文件）。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system"/>
+        </trust-anchors>
+    </base-config>
+</network-security-config>

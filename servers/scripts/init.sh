@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# 首次部署初始化（可重复执行：已存在的密钥和配置不会被覆盖）
+#   1. 生成 .env（随机密码/密钥）
+#   2. 生成 Synapse 配置（签名密钥 + homeserver.yaml）
+#   3. 生成 LiveKit、Element Web 配置
+#   4. 检查语音模型
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+SYNAPSE_IMAGE=matrixdotorg/synapse:v1.167.1
+rand() { head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "${1:-32}"; }
+
+# ── 1. .env ─────────────────────────────────────────────────────────
+if [[ ! -f .env ]]; then
+  echo "▶ 生成 .env"
+  host_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
+  sed -e "s/^PUBLIC_HOST=.*/PUBLIC_HOST=${host_ip:-192.168.3.7}/" \
+      -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(rand)/" \
+      -e "s/^SYNAPSE_REGISTRATION_SECRET=.*/SYNAPSE_REGISTRATION_SECRET=$(rand 40)/" \
+      -e "s/^LIVEKIT_API_SECRET=.*/LIVEKIT_API_SECRET=$(rand 48)/" \
+      -e "s/^QWEN_BOT_PASSWORD=.*/QWEN_BOT_PASSWORD=$(rand 24)/" \
+      -e "s/^CLAUDE_BOT_PASSWORD=.*/CLAUDE_BOT_PASSWORD=$(rand 24)/" \
+      -e "s/^VOICE_BOT_PASSWORD=.*/VOICE_BOT_PASSWORD=$(rand 24)/" \
+      .env.example > .env
+  chmod 600 .env
+fi
+set -a; source .env; set +a
+mkdir -p data/synapse data/postgres data/models data/qwen-bot data/claude-bot data/voice-agent
+
+# ── 2. Synapse ───────────────────────────────────────────────────────
+if [[ ! -f data/synapse/homeserver.yaml ]]; then
+  echo "▶ 生成 Synapse 签名密钥和配置（server_name=${SERVER_NAME}）"
+  docker run --rm -v "$PWD/data/synapse:/data" \
+    -e SYNAPSE_SERVER_NAME="$SERVER_NAME" -e SYNAPSE_REPORT_STATS=no \
+    -e UID="$(id -u)" -e GID="$(id -g)" \
+    "$SYNAPSE_IMAGE" generate >/dev/null
+  macaroon=$(awk '/^macaroon_secret_key:/{print $2}' data/synapse/homeserver.yaml | tr -d '"')
+  form=$(awk '/^form_secret:/{print $2}' data/synapse/homeserver.yaml | tr -d '"')
+  cat > data/synapse/homeserver.yaml <<EOF
+# 由 scripts/init.sh 生成。私有网络：关闭联邦、关闭开放注册。
+server_name: "${SERVER_NAME}"
+public_baseurl: "http://${PUBLIC_HOST}:8008/"
+pid_file: /data/homeserver.pid
+report_stats: false
+
+listeners:
+  - port: 8008
+    type: http
+    tls: false
+    x_forwarded: true
+    bind_addresses: ["0.0.0.0"]
+    resources:
+      - names: [client]       # 不开放 federation 资源
+        compress: false
+
+database:
+  name: psycopg2
+  args:
+    user: synapse
+    password: "${POSTGRES_PASSWORD}"
+    database: synapse
+    host: postgres
+    cp_min: 5
+    cp_max: 10
+
+log_config: "/data/${SERVER_NAME}.log.config"
+media_store_path: /data/media_store
+signing_key_path: "/data/${SERVER_NAME}.signing.key"
+macaroon_secret_key: "${macaroon}"
+form_secret: "${form}"
+registration_shared_secret: "${SYNAPSE_REGISTRATION_SECRET}"
+
+# 私有网络
+enable_registration: false
+federation_domain_whitelist: []
+trusted_key_servers: []
+suppress_key_server_warning: true
+allow_public_rooms_without_auth: false
+allow_public_rooms_over_federation: false
+
+# 文字 AI 用“编辑消息”实现流式输出，消息频率较高
+rc_message:
+  per_second: 10
+  burst_count: 50
+# 私有网络、设备少：放宽登录限流（默认值容易被 bot 启动重试触发）
+rc_login:
+  address: { per_second: 1, burst_count: 20 }
+  account: { per_second: 1, burst_count: 20 }
+  failed_attempts: { per_second: 0.5, burst_count: 10 }
+
+max_upload_size: 100M
+url_preview_enabled: false
+
+# 新建私聊默认不开 E2EE（第一阶段 bot 与 App 不处理加密，链路靠局域网/VPN；见 README）
+encryption_enabled_by_default_for_room_type: "off"
+EOF
+fi
+
+# ── 3. LiveKit / Element ──────────────────────────────────────────────
+if [[ ! -f livekit/livekit.yaml ]]; then
+  echo "▶ 生成 livekit/livekit.yaml"
+  cat > livekit/livekit.yaml <<EOF
+# 由 scripts/init.sh 生成
+port: 7880
+bind_addresses: ["0.0.0.0"]
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  use_external_ip: false
+  node_ip: ${PUBLIC_HOST}
+keys:
+  ${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}
+room:
+  empty_timeout: 300
+  departure_timeout: 20
+logging:
+  level: info
+EOF
+fi
+
+if [[ ! -f element/config.json ]]; then
+  cat > element/config.json <<EOF
+{
+  "default_server_config": {
+    "m.homeserver": { "base_url": "http://${PUBLIC_HOST}:8008", "server_name": "${SERVER_NAME}" }
+  },
+  "disable_custom_urls": false,
+  "disable_guests": true,
+  "brand": "Synneu"
+}
+EOF
+fi
+
+# ── 4. 语音模型 ────────────────────────────────────────────────────
+R=https://github.com/k2-fsa/sherpa-onnx/releases/download
+fetch_model() { # 目录名 下载路径
+  if [[ ! -d "data/models/$1" ]]; then
+    echo "▶ 下载模型 $1"
+    curl -fSL "$R/$2" | tar xj -C data/models
+  fi
+}
+fetch_model sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09 \
+  asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2
+fetch_model kokoro-multi-lang-v1_1 tts-models/kokoro-multi-lang-v1_1.tar.bz2
+
+echo "✔ 初始化完成。下一步：docker compose up -d --build && ./scripts/create-users.sh <你的用户名>"

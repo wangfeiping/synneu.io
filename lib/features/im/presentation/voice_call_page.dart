@@ -1,0 +1,222 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../data/voice_call_service.dart';
+import 'im_provider.dart';
+
+/// 通话页面：显示 AI 状态（聆听/思考/说话）、实时字幕、静音/外放/挂断。
+/// 全双工：AI 说话时你可以直接开口打断它。
+class VoiceCallPage extends ConsumerStatefulWidget {
+  const VoiceCallPage({super.key});
+  @override
+  ConsumerState<VoiceCallPage> createState() => _VoiceCallPageState();
+}
+
+class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final call = ref.watch(voiceCallServiceProvider);
+    final cs = Theme.of(context).colorScheme;
+
+    final (statusText, statusIcon) = switch (call.state) {
+      CallState.connecting => ('正在连接…', Icons.sync),
+      CallState.waitingAgent => ('等待语音助手加入…', Icons.hourglass_top),
+      CallState.active => switch (call.agentState) {
+          AgentState.listening => ('正在听你说', Icons.hearing),
+          AgentState.thinking => ('思考中…', Icons.psychology_outlined),
+          AgentState.speaking => ('正在说话（可以直接打断）', Icons.record_voice_over),
+          AgentState.initializing => ('语音助手准备中…', Icons.hourglass_top),
+          AgentState.unknown => ('已接通', Icons.call),
+        },
+      CallState.ended => ('通话已结束', Icons.call_end),
+      CallState.error => ('通话失败', Icons.error_outline),
+      CallState.idle => ('', Icons.call),
+    };
+
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) call.reset();
+      },
+      child: Scaffold(
+        appBar: AppBar(title: const Text('语音通话')),
+        body: SafeArea(
+          child: Column(
+            children: [
+              const SizedBox(height: 24),
+              _Pulse(active: call.agentState == AgentState.speaking, child: CircleAvatar(
+                radius: 48,
+                backgroundColor: cs.primaryContainer,
+                child: Icon(statusIcon, size: 44, color: cs.onPrimaryContainer),
+              )),
+              const SizedBox(height: 16),
+              Text('语音助手', style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 4),
+              Text(statusText, style: TextStyle(color: cs.onSurfaceVariant)),
+              if (call.startedAt != null && call.inCall)
+                Text(_fmtDuration(DateTime.now().difference(call.startedAt!)),
+                    style: TextStyle(color: cs.outline, fontFeatures: const [FontFeature.tabularFigures()])),
+              if (call.error != null)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(call.error!, style: TextStyle(color: cs.error), textAlign: TextAlign.center),
+                ),
+              const SizedBox(height: 12),
+              Expanded(child: _Transcripts(items: call.transcripts)),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24),
+                child: call.inCall
+                    ? Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          _RoundButton(
+                            icon: call.muted ? Icons.mic_off : Icons.mic,
+                            label: call.muted ? '已静音' : '静音',
+                            onTap: call.toggleMute,
+                          ),
+                          _RoundButton(
+                            icon: Icons.call_end,
+                            label: '挂断',
+                            color: Colors.red,
+                            onTap: () async {
+                              await call.hangUp();
+                              if (context.mounted) context.pop();
+                            },
+                          ),
+                          _RoundButton(
+                            icon: call.speakerOn ? Icons.volume_up : Icons.hearing,
+                            label: call.speakerOn ? '外放' : '听筒',
+                            onTap: call.toggleSpeaker,
+                          ),
+                        ],
+                      )
+                    : FilledButton(onPressed: () => context.pop(), child: const Text('返回')),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Transcripts extends StatelessWidget {
+  final List<CallTranscript> items;
+  const _Transcripts({required this.items});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final list = items.where((t) => t.text.trim().isNotEmpty).toList().reversed.toList();
+    return ListView.builder(
+      reverse: true,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      itemCount: list.length,
+      itemBuilder: (_, i) {
+        final t = list[i];
+        return Align(
+          alignment: t.fromAgent ? Alignment.centerLeft : Alignment.centerRight,
+          child: Container(
+            margin: const EdgeInsets.symmetric(vertical: 3),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: t.fromAgent ? cs.surfaceContainerHighest : cs.primaryContainer,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(t.text, style: TextStyle(color: t.isFinal ? null : cs.onSurfaceVariant)),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _RoundButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final Color? color;
+  const _RoundButton({required this.icon, required this.label, required this.onTap, this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      Material(
+        color: color ?? cs.surfaceContainerHighest,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Icon(icon, size: 28, color: color != null ? Colors.white : cs.onSurface),
+          ),
+        ),
+      ),
+      const SizedBox(height: 6),
+      Text(label, style: const TextStyle(fontSize: 12)),
+    ]);
+  }
+}
+
+/// AI 说话时头像外圈呼吸动画
+class _Pulse extends StatefulWidget {
+  final bool active;
+  final Widget child;
+  const _Pulse({required this.active, required this.child});
+  @override
+  State<_Pulse> createState() => _PulseState();
+}
+
+class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
+  late final AnimationController _c =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 900))..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.primary;
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (_, child) => Container(
+        padding: EdgeInsets.all(widget.active ? 6 + 8 * _c.value : 6),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: widget.active ? color.withValues(alpha: 0.15 + 0.15 * (1 - _c.value)) : Colors.transparent,
+        ),
+        child: child,
+      ),
+      child: widget.child,
+    );
+  }
+}
+
+String _fmtDuration(Duration d) {
+  final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return d.inHours > 0 ? '${d.inHours}:$m:$s' : '$m:$s';
+}

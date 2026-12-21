@@ -1,0 +1,159 @@
+# synneu 私有通信网络：Matrix（文字/账号）+ LiveKit（实时语音）+ 本地 AI
+#
+# 首次部署：  ./scripts/init.sh && docker compose up -d && ./scripts/create-users.sh
+# 详见 README.md
+#
+# 网络说明：
+#   - Ollama 在宿主机只监听 127.0.0.1:11434，所以需要访问它的 ai-bot、voice-agent 用 host 网络。
+#   - LiveKit 用 host 网络（WebRTC 的 UDP 端口段走 docker NAT 既慢又容易出问题）。
+#   - 其余服务走 bridge 网络，只发布必要的端口。
+
+name: synneu
+
+services:
+  # ── Matrix homeserver ────────────────────────────────────────────
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: synapse
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: synapse
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synapse"]
+      interval: 5s
+      retries: 20
+
+  synapse:
+    image: matrixdotorg/synapse:v1.167.1
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SYNAPSE_CONFIG_PATH: /data/homeserver.yaml
+      UID: ${HOST_UID:-1000}
+      GID: ${HOST_GID:-1000}
+    volumes:
+      - ./data/synapse:/data
+    ports:
+      - "8008:8008"          # Client-Server API（手机 App 直连，暂为 HTTP）
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8008/health"]
+      interval: 10s
+      retries: 30
+
+  # 桌面浏览器客户端（可选）。注意：Element Web 的加密模块需要“安全上下文”，
+  # 在 HTTPS 配好之前只能通过 http://localhost:8088 访问（本机或 ssh -L 隧道）。
+  element:
+    image: vectorim/element-web:v1.12.38
+    restart: unless-stopped
+    profiles: ["web"]
+    volumes:
+      - ./element/config.json:/app/config.json:ro
+    ports:
+      - "8088:80"
+
+  # ── 实时音视频 ───────────────────────────────────────────────────
+  livekit:
+    image: livekit/livekit-server:v1.14.1
+    restart: unless-stopped
+    network_mode: host       # 7880 信令 / 7881 TCP / 50000-50100 UDP
+    command: ["--config", "/etc/livekit.yaml"]
+    volumes:
+      - ./livekit/livekit.yaml:/etc/livekit.yaml:ro
+
+  # Matrix 账号 → LiveKit 令牌（并通过令牌派发语音 AI 进房间）
+  rtc-auth:
+    build: ./rtc-auth
+    restart: unless-stopped
+    depends_on: [synapse]
+    environment:
+      HOMESERVER_URL: http://synapse:8008
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      LIVEKIT_PUBLIC_URL: ws://${PUBLIC_HOST}:7880
+      VOICE_AGENT_NAME: voice-ai
+      VOICE_MATRIX_USER: "@${VOICE_BOT_USER}:${SERVER_NAME}"
+    ports:
+      - "8090:8090"
+
+  # ── 本地语音模型（OpenAI 兼容接口：/v1/audio/transcriptions, /v1/audio/speech）──
+  speech:
+    build: ./speech
+    restart: unless-stopped
+    environment:
+      MODELS_DIR: /models
+      TTS_SPEAKER_ID: ${TTS_SPEAKER_ID:-50}
+      NUM_THREADS: "8"
+    volumes:
+      - ./data/models:/models:ro
+    ports:
+      - "127.0.0.1:8091:8091"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8091/health')"]
+      interval: 10s
+      retries: 30
+
+  # ── AI 账号 ──────────────────────────────────────────────────────
+  voice-agent:
+    build: ./voice-agent
+    restart: unless-stopped
+    network_mode: host
+    depends_on: [livekit, speech]
+    environment:
+      LIVEKIT_URL: ws://127.0.0.1:7880
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      AGENT_NAME: voice-ai
+      SPEECH_BASE_URL: http://127.0.0.1:8091/v1
+      LLM_BASE_URL: http://127.0.0.1:11434/v1
+      LLM_MODEL: ${VOICE_LLM_MODEL:-qwen3.5:9b}
+      HOMESERVER_URL: http://127.0.0.1:8008
+      MATRIX_USER: "@${VOICE_BOT_USER}:${SERVER_NAME}"
+      MATRIX_PASSWORD: ${VOICE_BOT_PASSWORD}
+      STATE_DIR: /state
+    volumes:
+      - ./data/voice-agent:/state
+
+  qwen-bot:
+    build: ./ai-bot
+    restart: unless-stopped
+    network_mode: host
+    depends_on: [synapse]
+    environment:
+      HOMESERVER_URL: http://127.0.0.1:8008
+      MATRIX_USER: "@${QWEN_BOT_USER}:${SERVER_NAME}"
+      MATRIX_PASSWORD: ${QWEN_BOT_PASSWORD}
+      BACKEND: openai
+      LLM_BASE_URL: http://127.0.0.1:11434/v1
+      LLM_API_KEY: ollama
+      LLM_MODEL: ${QWEN_MODEL:-qwen3.5:9b}
+      LLM_EXTRA_BODY: '{"reasoning_effort":"none"}'
+      BOT_DISPLAY_NAME: 千问
+      SYSTEM_PROMPT: 你是“千问”，运行在 synneu 私有通信网络中的本地 AI 助手。回答简洁、直接，使用用户的语言。
+      STATE_DIR: /state
+    volumes:
+      - ./data/qwen-bot:/state
+
+  claude-bot:
+    build: ./ai-bot
+    restart: unless-stopped
+    profiles: ["claude"]     # 填好 ANTHROPIC_API_KEY 后：docker compose --profile claude up -d
+    network_mode: host
+    depends_on: [synapse]
+    environment:
+      HOMESERVER_URL: http://127.0.0.1:8008
+      MATRIX_USER: "@${CLAUDE_BOT_USER}:${SERVER_NAME}"
+      MATRIX_PASSWORD: ${CLAUDE_BOT_PASSWORD}
+      BACKEND: anthropic
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      LLM_MODEL: ${CLAUDE_MODEL:-claude-opus-5-5}
+      BOT_DISPLAY_NAME: Claude
+      SYSTEM_PROMPT: 你是 Claude，作为独立成员加入了 synneu 私有通信网络。回答简洁、直接，使用用户的语言。
+      STATE_DIR: /state
+    volumes:
+      - ./data/claude-bot:/state

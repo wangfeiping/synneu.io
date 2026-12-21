@@ -1,0 +1,113 @@
+"""rtc-auth：用 Matrix 账号换 LiveKit 令牌。
+
+客户端带着自己的 Matrix access token 来请求；服务端向 homeserver 校验身份（whoami），
+如果指定了 Matrix 房间，还要校验用户是不是该房间成员，然后签发 LiveKit JWT：
+
+  - LiveKit identity = Matrix 用户 ID（如 @me:synneu.io）：文字和语音共用一套账号
+  - 每个 Matrix 房间对应一个 LiveKit 房间（mx_<hash>）
+  - agent=true 时在令牌里写入 RoomAgentDispatch：房间创建时 LiveKit 自动把语音 AI 派发进来
+
+作用和 Element 的 lk-jwt-service 相同。没有用它，是因为 lk-jwt-service 通过联邦 API
+按 server_name 校验 OpenID，而这里关闭了联邦，域名也还没有解析到本机。
+"""
+
+import datetime
+import hashlib
+import json
+import logging
+import os
+from urllib.parse import quote
+
+import httpx
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from livekit import api
+from pydantic import BaseModel
+
+log = logging.getLogger("rtc-auth")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+HS = os.environ.get("HOMESERVER_URL", "http://synapse:8008").rstrip("/")
+LK_KEY = os.environ["LIVEKIT_API_KEY"]
+LK_SECRET = os.environ["LIVEKIT_API_SECRET"]
+LK_PUBLIC_URL = os.environ["LIVEKIT_PUBLIC_URL"]
+AGENT_NAME = os.environ.get("VOICE_AGENT_NAME", "voice-ai")
+VOICE_MATRIX_USER = os.environ.get("VOICE_MATRIX_USER", "")  # 语音 AI 的 Matrix 账号
+TOKEN_TTL = datetime.timedelta(hours=6)
+
+app = FastAPI(title="synneu rtc-auth")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+http = httpx.AsyncClient(timeout=10)
+
+
+class TokenRequest(BaseModel):
+    room_id: str | None = None   # Matrix 房间 ID；为空则使用用户自己的私人语音房间
+    agent: bool = True           # 是否派发语音 AI 进房间
+
+
+class TokenResponse(BaseModel):
+    url: str
+    token: str
+    room: str
+    identity: str
+
+
+async def _mx_get(path: str, token: str) -> httpx.Response:
+    return await http.get(f"{HS}{path}", headers={"Authorization": f"Bearer {token}"})
+
+
+def _room_name(prefix: str, key: str) -> str:
+    return f"{prefix}_{hashlib.sha256(key.encode()).hexdigest()[:20]}"
+
+
+@app.get("/health")
+async def health():
+    return {"ok": True}
+
+
+@app.post("/v1/voice/token", response_model=TokenResponse)
+async def voice_token(req: TokenRequest, authorization: str = Header("")):
+    if not authorization.lower().startswith("bearer "):
+        raise HTTPException(401, "missing Matrix access token")
+    mx_token = authorization[7:].strip()
+
+    r = await _mx_get("/_matrix/client/v3/account/whoami", mx_token)
+    if r.status_code != 200:
+        raise HTTPException(401, "invalid Matrix access token")
+    user_id = r.json()["user_id"]
+
+    if req.room_id:
+        r = await _mx_get(f"/_matrix/client/v3/rooms/{quote(req.room_id)}/joined_members", mx_token)
+        if r.status_code != 200 or user_id not in r.json().get("joined", {}):
+            raise HTTPException(403, "not a member of this room")
+        room = _room_name("mx", req.room_id)
+        if req.agent and VOICE_MATRIX_USER and VOICE_MATRIX_USER not in r.json()["joined"]:
+            # 用发起人的身份把语音 AI 邀请进 Matrix 房间，它才能把通话记录发回来
+            await http.post(
+                f"{HS}/_matrix/client/v3/rooms/{quote(req.room_id)}/invite",
+                headers={"Authorization": f"Bearer {mx_token}"},
+                json={"user_id": VOICE_MATRIX_USER, "reason": "voice call"},
+            )
+    else:
+        room = _room_name("me", user_id)
+
+    name = user_id
+    r = await _mx_get(f"/_matrix/client/v3/profile/{quote(user_id)}/displayname", mx_token)
+    if r.status_code == 200:
+        name = r.json().get("displayname") or user_id
+
+    token = (
+        api.AccessToken(LK_KEY, LK_SECRET)
+        .with_identity(user_id)
+        .with_name(name)
+        .with_ttl(TOKEN_TTL)
+        .with_grants(api.VideoGrants(room_join=True, room=room, can_publish=True, can_subscribe=True))
+    )
+    if req.agent:
+        meta = json.dumps({"matrix_room_id": req.room_id, "user_id": user_id})
+        token = token.with_room_config(
+            api.RoomConfiguration(agents=[api.RoomAgentDispatch(agent_name=AGENT_NAME, metadata=meta)])
+        )
+
+    log.info("token: %s → %s (room_id=%s, agent=%s)", user_id, room, req.room_id, req.agent)
+    return TokenResponse(url=LK_PUBLIC_URL, token=token.to_jwt(), room=room, identity=user_id)

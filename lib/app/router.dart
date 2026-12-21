@@ -9,6 +9,9 @@ import '../features/openclaw/presentation/openclaw_home_page.dart';
 import '../features/openclaw/presentation/gateway_setup_page.dart';
 import '../features/openclaw/presentation/chat/chat_detail_page.dart';
 import '../features/openclaw/presentation/agent/agent_result_page.dart';
+import '../features/im/presentation/im_home_page.dart';
+import '../features/im/presentation/im_room_page.dart';
+import '../features/im/presentation/voice_call_page.dart';
 
 final router = GoRouter(
   initialLocation: '/',
@@ -68,6 +71,22 @@ final router = GoRouter(
       builder: (_, state) => AgentResultPage(
         runId: state.pathParameters['runId']!,
       ),
+    ),
+
+    // ── 私有通信网络（Matrix 文字 + LiveKit 语音） ─────────────────
+    GoRoute(
+      path: '/im',
+      builder: (_, __) => const ImHomePage(),
+    ),
+    GoRoute(
+      path: '/im/room/:roomId',
+      builder: (_, state) => ImRoomPage(
+        roomId: Uri.decodeComponent(state.pathParameters['roomId']!),
+      ),
+    ),
+    GoRoute(
+      path: '/im/call',
+      builder: (_, __) => const VoiceCallPage(),
     ),
   ],
   errorBuilder: (context, state) => Scaffold(

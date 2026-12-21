@@ -20,6 +20,11 @@ class ProjectListPage extends ConsumerWidget {
         title: const Text('Synneu'),
         centerTitle: false,
         actions: [
+          IconButton(
+            icon: const Icon(Icons.forum_outlined),
+            tooltip: '私有通信网络',
+            onPressed: () => context.push('/im'),
+          ),
           _AiNavButton(),
           IconButton(
             icon: const Icon(Icons.add),

@@ -63,6 +63,9 @@ dependencies:
   # 后台前台服务（息屏时保持 TTS 任务运行）
   flutter_foreground_task: ^8.0.0
 
+  # 实时语音通话（LiveKit WebRTC，连接 servers/ 中部署的 LiveKit + 语音 AI）
+  livekit_client: ^2.5.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
