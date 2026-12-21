@@ -30,13 +30,15 @@
 
 | 账号 | 角色 | 实现 |
 |---|---|---|
-| `@<你>:synneu.io` | 你自己（管理员） | App 登录 |
+| `@test:synneu.io` | 默认测试账号（服务器管理员），密码见 `.env` 的 `TEST_PASSWORD` | App 登录页“使用测试账号”一键登录；也是 mac_bot 的默认主人 |
+| `@<你>:synneu.io` | 你自己（管理员，可选） | `create-users.sh <用户名>` 创建 |
 | `@qwen:synneu.io` | 文字 AI（本地千问） | `ai-bot/`，BACKEND=openai → Ollama |
 | `@claude:synneu.io` | 文字 AI（Claude） | `ai-bot/`，BACKEND=anthropic（需要 API key，默认不启动） |
 | `@voice:synneu.io` | 语音 AI | `voice-agent/`，在 LiveKit 房间里的身份也是 `@voice:synneu.io` |
+| `@mac:synneu.io` | 操作 Mac mini 的 AI（文字 + 语音） | [`mac_bot/`](./mac_bot/README.md)，在 Mac 上原生运行，模型走 model-gateway |
 
 - **私聊**：AI 对每条消息都回复。**群聊**：只有被提到（`@qwen`、`千问`）时才回复。AI 之间不会互相触发，除非被明确提到。
-- **语音通话**：在任意会话里点电话图标即可通话。rtc-auth 用你的 Matrix 身份签发 LiveKit 令牌，并把 `@voice` 派发进通话。通话的文字记录会以 `@voice` 的身份写回这个 Matrix 房间。
+- **语音通话**：在任意会话里点电话图标即可通话。rtc-auth 用你的 Matrix 身份签发 LiveKit 令牌，并按房间成员派发语音 AI：房间里有 `@mac` 就派 `mac-ai`（Mac 上的 mac_bot），否则派 `@voice`。通话的文字记录会以 `@voice` 的身份写回这个 Matrix 房间。
 
 ## 服务清单
 
@@ -50,6 +52,7 @@
 | qwen-bot | — | Matrix 文字 AI，流式输出（编辑消息） |
 | claude-bot | — | profile `claude` |
 | element | 8088 | profile `web`，桌面浏览器客户端（可选，见下文“限制”） |
+| model-gateway | 8092 | nginx 加令牌鉴权，把 Ollama 和 speech 开放给局域网（给 mac_bot 用） |
 
 ## 部署
 
@@ -59,8 +62,12 @@
 cd servers
 ./scripts/init.sh                       # 生成 .env（随机密钥）、Synapse/LiveKit 配置，下载语音模型（约 530MB）
 docker compose up -d --build            # 启动全部服务
-./scripts/create-users.sh <你的用户名>   # 创建你的账号（管理员）和 qwen/claude/voice 三个 AI 账号
+./scripts/create-users.sh                # 创建测试管理员 test 和 qwen/claude/voice/mac 四个 AI 账号
+                                         # （加参数 <你的用户名> 可再建一个自己的管理员账号）
+./scripts/build-apk.sh                   # 构建安卓 APK（内置测试账号），输出 build/app/outputs/flutter-apk/
 ```
+
+> 测试账号的密码会打包进 APK（能从安装包里提取出来），这种 APK 只发给自己或测试人员。正式使用前，用 `NO_TEST_ACCOUNT=1 ./scripts/build-apk.sh` 构建不含测试账号的 APK，并修改或停用 test 账号。
 
 启用 Claude：在 `.env` 里填 `ANTHROPIC_API_KEY`，然后执行 `docker compose --profile claude up -d`。
 
@@ -86,11 +93,11 @@ python scripts/e2e_test.py --user <用户名> --password <密码>
 ### 手机连接
 
 1. 手机和服务器在同一局域网（当前服务器地址 `192.168.3.7`，**建议在路由器上做 DHCP 固定**）。
-2. App 首页右上角“私有通信网络”图标 → 登录（服务器地址默认 `http://192.168.3.7:8008`，令牌服务默认 `http://192.168.3.7:8090`）。
+2. App 首页右上角“私有通信网络”图标 → 点“使用测试账号（test）登录”，或输入自己的账号（服务器地址默认 `http://192.168.3.7:8008`，令牌服务默认 `http://192.168.3.7:8090`）。
 3. 右下角按钮 → 和千问聊天；右上角电话图标 → 和语音助手通话。
-4. 如果手机连不上，检查服务器防火墙是否放行 TCP 8008、8090、7880、7881 和 UDP 50000–50100：
+4. 如果手机连不上，检查服务器防火墙是否放行 TCP 8008、8090、7880、7881（mac_bot 还需要 8092）和 UDP 50000–50100：
    ```bash
-   sudo ufw allow 8008,8090,7880,7881/tcp && sudo ufw allow 50000:50100/udp
+   sudo ufw allow 8008,8090,8092,7880,7881/tcp && sudo ufw allow 50000:50100/udp
    ```
 
 ## 调优
@@ -133,6 +140,8 @@ servers/
 ├── speech/                 # 本地 STT/TTS（OpenAI 兼容）
 ├── voice-agent/            # 语音 AI（LiveKit Agents）
 ├── ai-bot/                 # 文字 AI（Matrix bot，qwen / claude 共用）
+├── model-gateway/          # nginx 模型网关（令牌鉴权）
+├── mac_bot/                # Mac mini 上运行的 AI 成员（不走 docker，见其 README）
 ├── livekit/  element/      # 生成的配置（不进 git）
 └── data/                   # 数据库、媒体、模型、bot 状态（不进 git）
 ```

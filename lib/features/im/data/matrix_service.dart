@@ -278,6 +278,7 @@ class MatrixService extends ChangeNotifier {
       msgtype: (content['msgtype'] as String?) ?? 'm.text',
       time: DateTime.fromMillisecondsSinceEpoch((e['origin_server_ts'] as int?) ?? 0),
       isVoiceTranscript: content['io.synneu.voice_transcript'] == true,
+      mediaUrl: content['url'] as String?,
     );
     if (append) {
       r.messages.add(msg);
@@ -406,6 +407,14 @@ class MatrixService extends ChangeNotifier {
     if (!s.contains(':')) s = '$s:${_session?.serverName ?? ''}';
     return s;
   }
+
+  /// mxc://server/id → 带鉴权的下载地址（Synapse 新版要求 authenticated media）
+  String? mediaHttpUrl(String? mxc) {
+    if (mxc == null || !mxc.startsWith('mxc://') || _session == null) return null;
+    return '${_session!.homeserver}/_matrix/client/v1/media/download/${mxc.substring(6)}';
+  }
+
+  Map<String, String> get mediaHeaders => {'Authorization': 'Bearer ${_session?.accessToken ?? ''}'};
 
   String displayNameOf(String roomId, String userId) =>
       _rooms[roomId]?.members[userId] ?? _localpart(userId);

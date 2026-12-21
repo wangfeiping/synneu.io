@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# 构建安卓 APK（arm64），把 servers/.env 里的默认测试账号内置进 App（登录页一键登录）。
+#   ./servers/scripts/build-apk.sh            # 内置测试账号
+#   NO_TEST_ACCOUNT=1 ./servers/scripts/build-apk.sh
+# 产物：build/app/outputs/flutter-apk/app-arm64-v8a-release.apk 和同目录的 synneu-android-arm64.zip
+# 注意：内置的密码可以从 APK 里提取出来，这种 APK 只适合发给自己或测试人员。
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+set -a; source "$root/servers/.env"; set +a
+
+export PATH="${FLUTTER_HOME:-$HOME/development/flutter-3.38}/bin:$PATH"
+export JAVA_HOME="${JAVA_HOME:-$HOME/.local/share/jdk/jdk-17.0.21.1+2}"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
+
+defines=()
+if [[ -z ${NO_TEST_ACCOUNT:-} ]]; then
+  defines+=(--dart-define="SYNNEU_TEST_USER=$TEST_USER" --dart-define="SYNNEU_TEST_PASSWORD=$TEST_PASSWORD")
+fi
+
+cd "$root"
+flutter build apk --release --split-per-abi --target-platform android-arm64 \
+  --obfuscate --split-debug-info=build/debug-info "${defines[@]}"
+# flutter 会自动改写这两个文件，恢复原样
+git checkout -- analysis_options.yaml android/gradle.properties 2>/dev/null || true
+
+out=build/app/outputs/flutter-apk
+rm -f "$out/synneu-android-arm64.zip"
+# pigz -11（zopfli）比 zip -9 小约 1MB，方便过 30MB 的上传限制
+(cd "$out" && cp app-arm64-v8a-release.apk synneu.apk && if command -v pigz >/dev/null; then
+   pigz -11 -K synneu.apk && mv synneu.apk.zip synneu-android-arm64.zip
+ else zip -q -9 synneu-android-arm64.zip synneu.apk && rm synneu.apk; fi)
+ls -l "$out/app-arm64-v8a-release.apk" "$out/synneu-android-arm64.zip"

@@ -148,6 +148,8 @@ class _ImRoomPageState extends ConsumerState<ImRoomPage> {
                   msg: m,
                   mine: m.sender == mx.myUserId,
                   senderName: showSender ? mx.displayNameOf(widget.roomId, m.sender) : null,
+                  imageUrl: m.isImage ? mx.mediaHttpUrl(m.mediaUrl) : null,
+                  imageHeaders: mx.mediaHeaders,
                 );
               },
             ),
@@ -182,7 +184,38 @@ class _MessageBubble extends StatelessWidget {
   final ImMessage msg;
   final bool mine;
   final String? senderName;
-  const _MessageBubble({required this.msg, required this.mine, this.senderName});
+  final String? imageUrl;
+  final Map<String, String> imageHeaders;
+  const _MessageBubble({
+    required this.msg,
+    required this.mine,
+    this.senderName,
+    this.imageUrl,
+    this.imageHeaders = const {},
+  });
+
+  Widget _image(BuildContext context) {
+    final img = Image.network(
+      imageUrl!,
+      headers: imageHeaders,
+      fit: BoxFit.contain,
+      loadingBuilder: (_, child, progress) =>
+          progress == null ? child : const SizedBox(height: 120, child: Center(child: CircularProgressIndicator())),
+      errorBuilder: (_, e, __) => Text('图片加载失败：${msg.body}'),
+    );
+    return GestureDetector(
+      onTap: () => showDialog(
+        context: context,
+        builder: (_) => Dialog.fullscreen(
+          child: Stack(children: [
+            Positioned.fill(child: InteractiveViewer(maxScale: 5, child: Image.network(imageUrl!, headers: imageHeaders))),
+            Positioned(top: 8, right: 8, child: IconButton.filled(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close))),
+          ]),
+        ),
+      ),
+      child: ClipRRect(borderRadius: BorderRadius.circular(10), child: img),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -207,9 +240,11 @@ class _MessageBubble extends StatelessWidget {
         color: mine ? cs.primaryContainer : cs.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(14),
       ),
-      child: mine
-          ? SelectableText(msg.body)
-          : MarkdownBody(data: msg.body, selectable: true, shrinkWrap: true),
+      child: imageUrl != null
+          ? _image(context)
+          : mine
+              ? SelectableText(msg.body)
+              : MarkdownBody(data: msg.body, selectable: true, shrinkWrap: true),
     );
 
     return Padding(

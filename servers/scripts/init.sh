@@ -21,9 +21,20 @@ if [[ ! -f .env ]]; then
       -e "s/^QWEN_BOT_PASSWORD=.*/QWEN_BOT_PASSWORD=$(rand 24)/" \
       -e "s/^CLAUDE_BOT_PASSWORD=.*/CLAUDE_BOT_PASSWORD=$(rand 24)/" \
       -e "s/^VOICE_BOT_PASSWORD=.*/VOICE_BOT_PASSWORD=$(rand 24)/" \
+      -e "s/^MAC_BOT_PASSWORD=.*/MAC_BOT_PASSWORD=$(rand 24)/" \
+      -e "s/^TEST_PASSWORD=.*/TEST_PASSWORD=$(rand 12)/" \
+      -e "s/^MODEL_GATEWAY_TOKEN=.*/MODEL_GATEWAY_TOKEN=$(rand 40)/" \
       .env.example > .env
   chmod 600 .env
 fi
+# 旧版 .env 升级：补上后来新增的变量
+add_var() { grep -q "^$1=" .env || { echo "▶ .env 新增 $1"; echo "$1=$2" >> .env; }; }
+add_var MAC_BOT_USER mac
+add_var MAC_BOT_PASSWORD "$(rand 24)"
+add_var MODEL_GATEWAY_TOKEN "$(rand 40)"
+add_var TEST_USER test
+add_var TEST_PASSWORD "$(rand 12)"
+
 set -a; source .env; set +a
 mkdir -p data/synapse data/postgres data/models data/qwen-bot data/claude-bot data/voice-agent
 

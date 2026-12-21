@@ -42,7 +42,7 @@ SYSTEM_PROMPT = os.environ.get("SYSTEM_PROMPT", "你是一个乐于助人的 AI 
 HISTORY_LIMIT = int(os.environ.get("HISTORY_LIMIT", "30"))
 EDIT_INTERVAL = float(os.environ.get("EDIT_INTERVAL", "1.0"))
 # 其他 AI 账号的 localpart（逗号分隔）；它们的消息不触发回复，除非明确提到本 bot
-OTHER_BOTS = {s.strip() for s in os.environ.get("OTHER_BOTS", "qwen,claude,voice").split(",") if s.strip()}
+OTHER_BOTS = {s.strip() for s in os.environ.get("OTHER_BOTS", "qwen,claude,voice,mac").split(",") if s.strip()}
 STATE_DIR = Path(os.environ.get("STATE_DIR", "/state"))
 
 LOCALPART = USER.split(":")[0].lstrip("@")

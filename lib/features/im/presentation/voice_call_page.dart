@@ -102,9 +102,9 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
                             },
                           ),
                           _RoundButton(
-                            icon: call.speakerOn ? Icons.volume_up : Icons.hearing,
-                            label: call.speakerOn ? '外放' : '听筒',
-                            onTap: call.toggleSpeaker,
+                            icon: _routeIcon(call.route),
+                            label: call.route.label,
+                            onTap: () => _pickRoute(context, call),
                           ),
                         ],
                       )
@@ -116,6 +116,44 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
       ),
     );
   }
+}
+
+IconData _routeIcon(AudioRoute r) => switch (r) {
+      AudioRoute.bluetooth => Icons.bluetooth_audio,
+      AudioRoute.wired => Icons.headphones,
+      AudioRoute.speaker => Icons.volume_up,
+      AudioRoute.earpiece => Icons.phone_in_talk,
+    };
+
+/// 选择声音输出：列出当前可用的设备（蓝牙/有线耳机/外放/听筒）
+Future<void> _pickRoute(BuildContext context, VoiceCallService call) async {
+  await call.refreshRoutes();
+  if (!context.mounted) return;
+  final routes = call.routes.isEmpty ? [AudioRoute.speaker, AudioRoute.earpiece] : call.routes;
+  final picked = await showModalBottomSheet<AudioRoute>(
+    context: context,
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const ListTile(title: Text('声音输出')),
+          for (final r in routes)
+            ListTile(
+              leading: Icon(_routeIcon(r)),
+              title: Text(call.routeLabel(r)),
+              trailing: r == call.route ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(ctx, r),
+            ),
+          if (!routes.any((r) => r.isHeadset))
+            const ListTile(
+              dense: true,
+              title: Text('没检测到耳机？蓝牙耳机需要允许“附近的设备”权限，连接后会自动切换。'),
+            ),
+        ],
+      ),
+    ),
+  );
+  if (picked != null) await call.selectRoute(picked);
 }
 
 class _Transcripts extends StatelessWidget {

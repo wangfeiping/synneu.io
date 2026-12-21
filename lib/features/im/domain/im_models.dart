@@ -50,6 +50,9 @@ class ImMessage {
   /// 语音通话的文字记录（由语音 AI 写入）
   final bool isVoiceTranscript;
 
+  /// 图片消息的 mxc:// 地址（如 mac_bot 发来的截图）
+  final String? mediaUrl;
+
   /// 本地发送中、尚未得到服务器确认
   bool pending;
 
@@ -61,7 +64,10 @@ class ImMessage {
     required this.time,
     this.isVoiceTranscript = false,
     this.pending = false,
+    this.mediaUrl,
   });
+
+  bool get isImage => msgtype == 'm.image' && mediaUrl != null;
 
   /// AI 流式输出时，内容末尾带光标 ▍
   bool get isStreaming => body.endsWith('▍');

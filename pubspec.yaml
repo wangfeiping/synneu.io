@@ -65,6 +65,7 @@ dependencies:
 
   # 实时语音通话（LiveKit WebRTC，连接 servers/ 中部署的 LiveKit + 语音 AI）
   livekit_client: ^2.5.0
+  permission_handler: ^11.4.0
 
 dev_dependencies:
   flutter_test:

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:livekit_client/livekit_client.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
 import '../domain/im_models.dart';
@@ -12,6 +13,22 @@ enum CallState { idle, connecting, waitingAgent, active, ended, error }
 
 /// 语音 AI 的状态（LiveKit Agents 通过参与者属性 lk.agent.state 发布）
 enum AgentState { unknown, initializing, listening, thinking, speaking }
+
+/// 音频输出设备（Android 上 deviceId 固定为这几种）
+enum AudioRoute {
+  bluetooth('bluetooth', '蓝牙耳机'),
+  wired('wired-headset', '有线耳机'),
+  speaker('speaker', '外放'),
+  earpiece('earpiece', '听筒');
+
+  final String deviceId;
+  final String label;
+  const AudioRoute(this.deviceId, this.label);
+
+  bool get isHeadset => this == bluetooth || this == wired;
+
+  static AudioRoute? fromId(String id) => values.where((r) => r.deviceId == id).firstOrNull;
+}
 
 /// 通话中的一段实时字幕
 class CallTranscript {
@@ -34,7 +51,11 @@ class VoiceCallService extends ChangeNotifier {
   String? _error;
   String? _roomId;
   bool _muted = false;
-  bool _speaker = true;
+  AudioRoute _route = AudioRoute.speaker;
+  List<AudioRoute> _routes = const [];
+  final Map<AudioRoute, String> _routeNames = {};
+  StreamSubscription<List<MediaDevice>>? _deviceSub;
+  bool _userPicked = false;
   DateTime? _startedAt;
   final List<CallTranscript> _transcripts = [];
 
@@ -43,7 +64,12 @@ class VoiceCallService extends ChangeNotifier {
   String? get error => _error;
   String? get matrixRoomId => _roomId;
   bool get muted => _muted;
-  bool get speakerOn => _speaker;
+  AudioRoute get route => _route;
+  List<AudioRoute> get routes => _routes;
+  String routeLabel(AudioRoute r) {
+    final name = _routeNames[r];
+    return r == AudioRoute.bluetooth && name != null && name.isNotEmpty ? '${r.label}（$name）' : r.label;
+  }
   DateTime? get startedAt => _startedAt;
   List<CallTranscript> get transcripts => List.unmodifiable(_transcripts);
   bool get inCall => _state == CallState.connecting || _state == CallState.waitingAgent || _state == CallState.active;
@@ -64,6 +90,12 @@ class VoiceCallService extends ChangeNotifier {
     try {
       if (!await AudioRecorder().hasPermission()) {
         throw Exception('没有麦克风权限');
+      }
+      // Android 12+ 需要“附近的设备”权限才能识别蓝牙耳机；拒绝也不影响通话
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        try {
+          await Permission.bluetoothConnect.request();
+        } catch (_) {}
       }
 
       final res = await http
@@ -99,7 +131,9 @@ class VoiceCallService extends ChangeNotifier {
 
       await room.connect(info['url'] as String, info['token'] as String);
       await room.localParticipant?.setMicrophoneEnabled(true);
-      await _applySpeaker();
+      _userPicked = false;
+      await _refreshRoutes(autoSelect: true);
+      _deviceSub = Hardware.instance.onDeviceChange.stream.listen((_) => _refreshRoutes(autoSelect: true));
       _startedAt = DateTime.now();
 
       for (final p in room.remoteParticipants.values) {
@@ -192,19 +226,58 @@ class VoiceCallService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> toggleSpeaker() async {
-    _speaker = !_speaker;
-    await _applySpeaker();
+  /// 读取当前可用的输出设备。autoSelect 时：耳机（蓝牙优先）一连上就切过去；
+  /// 耳机断开或用户没手动选过时回到外放。
+  Future<void> _refreshRoutes({bool autoSelect = false}) async {
+    try {
+      final outs = await Hardware.instance.audioOutputs();
+      final found = <AudioRoute>[];
+      _routeNames.clear();
+      for (final d in outs) {
+        final r = AudioRoute.fromId(d.deviceId);
+        if (r != null && !found.contains(r)) {
+          found.add(r);
+          _routeNames[r] = d.label;
+        }
+      }
+      found.sort((a, b) => a.index.compareTo(b.index));
+      final added = found.where((r) => !_routes.contains(r)).toList();
+      _routes = found;
+      if (autoSelect) {
+        final newHeadset = added.where((r) => r.isHeadset).firstOrNull;
+        if (newHeadset != null) {
+          await selectRoute(newHeadset, byUser: false); // 新插入/连上的耳机
+        } else if (!found.contains(_route) || !_userPicked) {
+          final headset = found.where((r) => r.isHeadset).firstOrNull;
+          await selectRoute(headset ?? AudioRoute.speaker, byUser: false);
+        }
+      }
+    } catch (e) {
+      debugPrint('audio outputs: $e');
+    }
     notifyListeners();
   }
 
-  Future<void> _applySpeaker() async {
+  Future<void> selectRoute(AudioRoute r, {bool byUser = true}) async {
+    _route = r;
+    if (byUser) _userPicked = true;
     try {
-      // 新版 SDK 建议用 AudioManager；这里保留旧接口以兼容较老的 livekit_client 版本
-      // ignore: deprecated_member_use
-      await Hardware.instance.setSpeakerphoneOn(_speaker);
-    } catch (_) {}
+      if (r == AudioRoute.speaker || r == AudioRoute.earpiece) {
+        // ignore: deprecated_member_use
+        await Hardware.instance.setSpeakerphoneOn(r == AudioRoute.speaker);
+      }
+      // 选择具体设备（耳机必须走这一步；setSpeakerphoneOn(true) 会强制外放而盖过耳机）
+      await Hardware.instance.selectAudioOutput(
+        MediaDevice(r.deviceId, r.label, 'audiooutput', r.deviceId),
+      );
+    } catch (e) {
+      debugPrint('select audio output: $e');
+    }
+    notifyListeners();
   }
+
+  /// 刷新设备列表（打开选择菜单前调用）
+  Future<void> refreshRoutes() => _refreshRoutes();
 
   Future<void> hangUp() async {
     await _cleanup();
@@ -219,6 +292,8 @@ class VoiceCallService extends ChangeNotifier {
   }
 
   Future<void> _cleanup() async {
+    await _deviceSub?.cancel();
+    _deviceSub = null;
     final room = _room;
     _room = null;
     await _listener?.dispose();

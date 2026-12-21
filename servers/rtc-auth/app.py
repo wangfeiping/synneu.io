@@ -31,8 +31,11 @@ HS = os.environ.get("HOMESERVER_URL", "http://synapse:8008").rstrip("/")
 LK_KEY = os.environ["LIVEKIT_API_KEY"]
 LK_SECRET = os.environ["LIVEKIT_API_SECRET"]
 LK_PUBLIC_URL = os.environ["LIVEKIT_PUBLIC_URL"]
-AGENT_NAME = os.environ.get("VOICE_AGENT_NAME", "voice-ai")
-VOICE_MATRIX_USER = os.environ.get("VOICE_MATRIX_USER", "")  # 语音 AI 的 Matrix 账号
+# 语音 AI 列表 "agent_name=@matrix:user,..."；第一个为默认
+VOICE_AGENTS: dict[str, str] = dict(
+    item.split("=", 1) for item in os.environ.get("VOICE_AGENTS", "voice-ai=").split(",") if "=" in item
+)
+DEFAULT_AGENT = next(iter(VOICE_AGENTS))
 TOKEN_TTL = datetime.timedelta(hours=6)
 
 app = FastAPI(title="synneu rtc-auth")
@@ -43,6 +46,7 @@ http = httpx.AsyncClient(timeout=10)
 class TokenRequest(BaseModel):
     room_id: str | None = None   # Matrix 房间 ID；为空则使用用户自己的私人语音房间
     agent: bool = True           # 是否派发语音 AI 进房间
+    agent_name: str | None = None  # 指定语音 AI；为空则按房间成员自动选择（有 @mac 就派 mac-ai）
 
 
 class TokenResponse(BaseModel):
@@ -50,6 +54,7 @@ class TokenResponse(BaseModel):
     token: str
     room: str
     identity: str
+    agent: str | None = None
 
 
 async def _mx_get(path: str, token: str) -> httpx.Response:
@@ -76,17 +81,35 @@ async def voice_token(req: TokenRequest, authorization: str = Header("")):
         raise HTTPException(401, "invalid Matrix access token")
     user_id = r.json()["user_id"]
 
+    if req.agent_name and req.agent_name not in VOICE_AGENTS:
+        raise HTTPException(400, f"unknown agent {req.agent_name}")
+    agent_name = req.agent_name or DEFAULT_AGENT
+
     if req.room_id:
-        r = await _mx_get(f"/_matrix/client/v3/rooms/{quote(req.room_id)}/joined_members", mx_token)
-        if r.status_code != 200 or user_id not in r.json().get("joined", {}):
+        r = await _mx_get(f"/_matrix/client/v3/rooms/{quote(req.room_id)}/members", mx_token)
+        if r.status_code != 200:
+            raise HTTPException(403, "not a member of this room")
+        membership = {
+            e["state_key"]: e["content"].get("membership")
+            for e in r.json().get("chunk", [])
+            if e.get("type") == "m.room.member"
+        }
+        if membership.get(user_id) != "join":
             raise HTTPException(403, "not a member of this room")
         room = _room_name("mx", req.room_id)
-        if req.agent and VOICE_MATRIX_USER and VOICE_MATRIX_USER not in r.json()["joined"]:
+        if not req.agent_name:
+            # 房间里有哪个语音 AI 的账号（已加入或已邀请）就派发它，例如和 @mac 的私聊 → mac-ai
+            for name, mx_user in VOICE_AGENTS.items():
+                if membership.get(mx_user) in ("join", "invite"):
+                    agent_name = name
+                    break
+        agent_user = VOICE_AGENTS.get(agent_name, "")
+        if req.agent and agent_user and membership.get(agent_user) not in ("join", "invite"):
             # 用发起人的身份把语音 AI 邀请进 Matrix 房间，它才能把通话记录发回来
             await http.post(
                 f"{HS}/_matrix/client/v3/rooms/{quote(req.room_id)}/invite",
                 headers={"Authorization": f"Bearer {mx_token}"},
-                json={"user_id": VOICE_MATRIX_USER, "reason": "voice call"},
+                json={"user_id": agent_user, "reason": "voice call"},
             )
     else:
         room = _room_name("me", user_id)
@@ -106,8 +129,9 @@ async def voice_token(req: TokenRequest, authorization: str = Header("")):
     if req.agent:
         meta = json.dumps({"matrix_room_id": req.room_id, "user_id": user_id})
         token = token.with_room_config(
-            api.RoomConfiguration(agents=[api.RoomAgentDispatch(agent_name=AGENT_NAME, metadata=meta)])
+            api.RoomConfiguration(agents=[api.RoomAgentDispatch(agent_name=agent_name, metadata=meta)])
         )
 
-    log.info("token: %s → %s (room_id=%s, agent=%s)", user_id, room, req.room_id, req.agent)
-    return TokenResponse(url=LK_PUBLIC_URL, token=token.to_jwt(), room=room, identity=user_id)
+    log.info("token: %s → %s (room_id=%s, agent=%s)", user_id, room, req.room_id, agent_name if req.agent else None)
+    return TokenResponse(url=LK_PUBLIC_URL, token=token.to_jwt(), room=room, identity=user_id,
+                         agent=agent_name if req.agent else None)

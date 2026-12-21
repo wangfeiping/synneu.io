@@ -1,0 +1,39 @@
+# 模型网关：把宿主机上只监听 127.0.0.1 的 Ollama 和 speech 服务，带令牌鉴权开放给局域网（如 Mac mini 上的 mac_bot）。
+# ${MODEL_GATEWAY_TOKEN} 由 nginx 镜像启动时用环境变量替换。
+map_hash_bucket_size 128;  # 令牌较长，默认 64 字节不够
+map $http_authorization $gateway_ok {
+    default                          0;
+    "Bearer ${MODEL_GATEWAY_TOKEN}"  1;
+}
+
+server {
+    listen 8092;
+    client_max_body_size 50m;
+
+    # 流式输出（LLM token 流 / TTS 音频流）不缓冲
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 600s;
+    proxy_http_version 1.1;
+
+    location = /health { return 200 "ok\n"; }
+
+    location / {
+        if ($gateway_ok = 0) { return 401 '{"error":"invalid gateway token"}\n'; }
+        return 404 '{"error":"not found"}\n';
+    }
+
+    # LLM：OpenAI 兼容接口 → Ollama
+    location ~ ^/v1/(chat/completions|models|embeddings) {
+        if ($gateway_ok = 0) { return 401 '{"error":"invalid gateway token"}\n'; }
+        proxy_set_header Authorization "";
+        proxy_pass http://127.0.0.1:11434;
+    }
+
+    # 语音：STT / TTS → speech 服务
+    location /v1/audio/ {
+        if ($gateway_ok = 0) { return 401 '{"error":"invalid gateway token"}\n'; }
+        proxy_set_header Authorization "";
+        proxy_pass http://127.0.0.1:8091;
+    }
+}

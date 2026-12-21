@@ -76,10 +76,20 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
       LIVEKIT_PUBLIC_URL: ws://${PUBLIC_HOST}:7880
-      VOICE_AGENT_NAME: voice-ai
-      VOICE_MATRIX_USER: "@${VOICE_BOT_USER}:${SERVER_NAME}"
+      # 语音 AI 列表：agent_name=Matrix 账号。房间里有哪个 AI 账号就派发哪个，都没有时用第一个
+      VOICE_AGENTS: "voice-ai=@${VOICE_BOT_USER}:${SERVER_NAME},mac-ai=@${MAC_BOT_USER}:${SERVER_NAME}"
     ports:
       - "8090:8090"
+
+  # 模型网关：带令牌把 Ollama（LLM）和 speech（STT/TTS）开放给局域网，供 Mac mini 上的 mac_bot 使用
+  model-gateway:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    network_mode: host       # 需要访问宿主机 127.0.0.1 上的 Ollama / speech；监听 8092
+    environment:
+      MODEL_GATEWAY_TOKEN: ${MODEL_GATEWAY_TOKEN}
+    volumes:
+      - ./model-gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
 
   # ── 本地语音模型（OpenAI 兼容接口：/v1/audio/transcriptions, /v1/audio/speech）──
   speech:

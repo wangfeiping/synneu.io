@@ -30,8 +30,8 @@ class _LoginView extends ConsumerStatefulWidget {
 class _LoginViewState extends ConsumerState<_LoginView> {
   final _hs = TextEditingController(text: defaultHomeserver);
   final _rtc = TextEditingController(text: defaultRtcAuth);
-  final _user = TextEditingController();
-  final _pass = TextEditingController();
+  final _user = TextEditingController(text: testUser);
+  final _pass = TextEditingController(text: testPassword);
   bool _busy = false;
   String? _error;
 
@@ -97,6 +97,20 @@ class _LoginViewState extends ConsumerState<_LoginView> {
                 ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                 : const Text('登录'),
           ),
+          if (testUser.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () {
+                      _user.text = testUser;
+                      _pass.text = testPassword;
+                      _login();
+                    },
+              icon: const Icon(Icons.bug_report_outlined),
+              label: Text('使用测试账号（$testUser）登录'),
+            ),
+          ],
         ],
       ),
     );

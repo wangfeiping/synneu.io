@@ -1,0 +1,2 @@
+livekit-agents[openai,silero]==1.9.6
+httpx==0.29.0

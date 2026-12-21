@@ -22,9 +22,15 @@ final voiceCallServiceProvider = ChangeNotifierProvider<VoiceCallService>((ref) 
 const defaultHomeserver = 'http://192.168.3.7:8008';
 const defaultRtcAuth = 'http://192.168.3.7:8090';
 
+/// 默认测试账号：构建时用 --dart-define 注入（见 servers/README.md），不写进代码仓库。
+/// 未注入时登录页不显示“使用测试账号”。
+const testUser = String.fromEnvironment('SYNNEU_TEST_USER');
+const testPassword = String.fromEnvironment('SYNNEU_TEST_PASSWORD');
+
 /// 内置的 AI 联系人（localpart → 显示名、说明）
 const aiContacts = [
   ('qwen', '千问', '本地 Ollama 模型，文字聊天'),
   ('claude', 'Claude', 'Anthropic Claude，需要服务端配置 API key'),
   ('voice', '语音助手', '实时语音通话（打电话给它）'),
+  ('mac', 'Mac mini', '操作 Mac 的终端和应用（文字/语音）'),
 ];

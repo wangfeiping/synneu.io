@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# 在 Mac mini 上安装 mac_bot：Python 虚拟环境 + 依赖 + launchd 开机自启（文字 bot、语音 agent 两个服务）
+#   ./scripts/install.sh            安装/更新并启动
+#   ./scripts/install.sh uninstall  停止并移除 launchd 服务
+set -euo pipefail
+cd "$(dirname "$0")/.."
+DIR=$(pwd)
+LA=~/Library/LaunchAgents
+LOGS=~/Library/Logs/synneu
+SERVICES=(io.synneu.macbot.text io.synneu.macbot.voice)
+
+if [[ ${1:-} == uninstall ]]; then
+  for s in "${SERVICES[@]}"; do
+    launchctl bootout "gui/$(id -u)/$s" 2>/dev/null || true
+    rm -f "$LA/$s.plist"
+  done
+  echo "✔ 已卸载 launchd 服务（代码和 .env 保留）"; exit 0
+fi
+
+[[ $(uname) == Darwin ]] || { echo "只能在 macOS 上运行"; exit 1; }
+[[ -f .env ]] || { cp .env.example .env; echo "已生成 .env，请先填写其中的密码/令牌，再重新运行本脚本"; exit 1; }
+grep -qE '^(MATRIX_PASSWORD|GATEWAY_TOKEN|LIVEKIT_API_SECRET)=$' .env && { echo "✘ .env 里还有必填项为空"; exit 1; }
+
+if ! command -v uv >/dev/null; then
+  echo "▶ 安装 uv（Python 环境管理）"
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+echo "▶ 创建虚拟环境并安装依赖"
+uv venv -q -p 3.12 .venv
+VIRTUAL_ENV=$DIR/.venv uv pip install -q -r requirements.txt
+.venv/bin/python voice_agent.py download-files >/dev/null 2>&1 || true
+
+echo "▶ 检查服务器连通性"
+set -a; source .env; set +a
+curl -fsS -m 5 "${HOMESERVER_URL}/health" >/dev/null && echo "  ✔ Matrix" || echo "  ✘ Matrix 连不上 ${HOMESERVER_URL}"
+code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${GATEWAY_TOKEN}" "${GATEWAY_URL}/models")
+[[ $code == 200 ]] && echo "  ✔ 模型网关" || echo "  ✘ 模型网关返回 $code（检查 GATEWAY_URL / GATEWAY_TOKEN）"
+
+mkdir -p "$LA" "$LOGS"
+write_plist() { # label args...
+  local label=$1; shift
+  local args=""; for a in "$@"; do args+="<string>$a</string>"; done
+  cat > "$LA/$label.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key><array>$args</array>
+  <key>WorkingDirectory</key><string>$DIR</string>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>$LOGS/$label.log</string>
+  <key>StandardErrorPath</key><string>$LOGS/$label.log</string>
+</dict></plist>
+PLIST
+  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$LA/$label.plist"
+}
+write_plist io.synneu.macbot.text  "$DIR/.venv/bin/python" "$DIR/matrix_bot.py"
+write_plist io.synneu.macbot.voice "$DIR/.venv/bin/python" "$DIR/voice_agent.py" start
+
+echo "✔ 已启动。日志：tail -f $LOGS/*.log"
+echo "  首次运行时 macOS 会请求权限（见 README“macOS 权限”）。"

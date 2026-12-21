@@ -1,0 +1,376 @@
+"""mac_bot 的工具：操作 Mac 的终端和应用。文字 bot 和语音 agent 共用。
+
+安全模型：
+  - 只有 OWNERS 里的 Matrix 用户能让 mac_bot 做事（在 bot 层检查）；
+  - 每个工具有风险等级：safe 直接执行；confirm 需要用户明确回复“确认”后才执行。
+    确认由程序判断（文字：用户下一条消息；语音：用户最后一句话），LLM 不能替用户确认；
+  - run_shell：只读白名单内、且不含重定向/命令替换等的命令视为 safe，其余都要确认；
+  - CONFIRM_MODE=always 时所有工具都要确认，never 时都不用（不建议）。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import platform
+import re
+import shlex
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+IS_MAC = platform.system() == "Darwin"
+CONFIRM_MODE = os.environ.get("CONFIRM_MODE", "risky")  # risky | always | never
+WORK_DIR = os.path.expanduser(os.environ.get("WORK_DIR", "~"))
+SHELL = os.environ.get("SHELL_PATH") or ("/bin/zsh" if os.path.exists("/bin/zsh") else "/bin/bash")
+MAX_OUTPUT = int(os.environ.get("MAX_TOOL_OUTPUT", "6000"))
+
+
+# ── 工具描述（OpenAI function calling 格式） ───────────────────────────
+
+TOOL_SPECS: list[dict] = [
+    {
+        "name": "run_shell",
+        "description": "在用户的 Mac 终端（zsh）里执行一条命令，返回输出。用于查看文件、系统信息、运行脚本等。"
+        "有副作用的命令会先请用户确认。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "要执行的 shell 命令"},
+                "timeout": {"type": "integer", "description": "超时秒数，默认 60"},
+            },
+            "required": ["command"],
+        },
+    },
+    {
+        "name": "open_app",
+        "description": "打开（或切换到）Mac 上的应用，例如 Safari、Music、Terminal、Visual Studio Code。",
+        "parameters": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "description": "应用名称（英文名）"}},
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "quit_app",
+        "description": "退出 Mac 上正在运行的应用。",
+        "parameters": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "open_url",
+        "description": "用默认浏览器打开网址。",
+        "parameters": {
+            "type": "object",
+            "properties": {"url": {"type": "string"}},
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "list_apps",
+        "description": "列出 Mac 上正在运行的应用，以及当前在最前面的应用。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "run_applescript",
+        "description": "执行一段 AppleScript，用于控制应用（如让 Music 播放、在 Safari 里操作、"
+        "用 System Events 输入文字或按键）。会先请用户确认。",
+        "parameters": {
+            "type": "object",
+            "properties": {"script": {"type": "string", "description": "AppleScript 源码"}},
+            "required": ["script"],
+        },
+    },
+    {
+        "name": "screenshot",
+        "description": "截取 Mac 当前屏幕。截图会发给用户；describe=true 时用视觉模型描述屏幕内容并返回文字。",
+        "parameters": {
+            "type": "object",
+            "properties": {"describe": {"type": "boolean", "description": "是否返回屏幕内容的文字描述"}},
+        },
+    },
+    {
+        "name": "system_status",
+        "description": "查看 Mac 的系统状态：系统版本、开机时长、电量、磁盘、内存压力、最前面的应用。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "set_volume",
+        "description": "设置 Mac 的输出音量（0-100）。",
+        "parameters": {
+            "type": "object",
+            "properties": {"level": {"type": "integer"}},
+            "required": ["level"],
+        },
+    },
+    {
+        "name": "notify",
+        "description": "在 Mac 上弹出一条系统通知。",
+        "parameters": {
+            "type": "object",
+            "properties": {"title": {"type": "string"}, "message": {"type": "string"}},
+            "required": ["message"],
+        },
+    },
+]
+
+
+def openai_tools() -> list[dict]:
+    return [{"type": "function", "function": spec} for spec in TOOL_SPECS]
+
+
+# ── 风险判断 ─────────────────────────────────────────────────────────
+
+# 只读命令白名单：命令名 → 禁止出现的参数（为空表示任意参数都只读）
+SAFE_COMMANDS: dict[str, set[str]] = {
+    **{c: set() for c in (
+        "ls pwd whoami id date cal uptime df du cat head tail wc grep egrep rg which whereis type echo "
+        "ps hostname uname sw_vers system_profiler sysctl vm_stat top env printenv stat file tree "
+        "mdfind mdls ifconfig ipconfig scutil pmset diskutil networksetup lsof netstat "
+        "defaults brew git python3 node npm pip3 ollama sort uniq cut tr"
+    ).split()},
+    "find": {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fls"},
+}
+# 带子命令的工具：只有这些子命令算只读
+SAFE_SUBCOMMANDS: dict[str, set[str]] = {
+    "git": {"status", "log", "diff", "show", "branch", "remote", "rev-parse", "describe", "blame", "ls-files"},
+    "brew": {"list", "info", "search", "outdated", "config", "doctor", "--version", "deps"},
+    "defaults": {"read", "domains", "read-type"},
+    "diskutil": {"list", "info", "apfs"},
+    "pmset": {"-g"},
+    "networksetup": {"-listallhardwareports", "-listallnetworkservices", "-getinfo", "-getairportnetwork",
+                     "-getcurrentlocation"},
+    "python3": {"--version", "-V"},
+    "node": {"--version", "-v"},
+    "npm": {"--version", "-v", "list", "ls", "outdated", "view"},
+    "pip3": {"list", "show", "--version", "freeze"},
+    "ollama": {"list", "ps", "show", "--version"},
+    "scutil": {"--get", "--dns", "--proxy", "--nwi"},
+    "top": {"-l"},
+}
+UNSAFE_SHELL_SYNTAX = re.compile(r"[;&<>`]|\$\(|\|\||\n")
+
+
+def shell_is_safe(command: str) -> bool:
+    if UNSAFE_SHELL_SYNTAX.search(command):
+        return False
+    for segment in command.split("|"):
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            return False
+        if not words:
+            return False
+        cmd = os.path.basename(words[0])
+        if cmd not in SAFE_COMMANDS:
+            return False
+        if SAFE_COMMANDS[cmd] & set(words[1:]):
+            return False
+        if cmd in SAFE_SUBCOMMANDS and (len(words) < 2 or words[1] not in SAFE_SUBCOMMANDS[cmd]):
+            return False
+        if cmd == "sort" and "-o" in words:
+            return False
+    return True
+
+
+TOOL_RISK: dict[str, str] = {
+    "run_shell": "dynamic",
+    "open_app": "safe",
+    "quit_app": "confirm",
+    "open_url": "safe",
+    "list_apps": "safe",
+    "run_applescript": "confirm",
+    "screenshot": "safe",
+    "system_status": "safe",
+    "set_volume": "safe",
+    "notify": "safe",
+}
+
+
+def needs_confirmation(name: str, args: dict) -> bool:
+    if CONFIRM_MODE == "never":
+        return False
+    if CONFIRM_MODE == "always":
+        return True
+    risk = TOOL_RISK.get(name, "confirm")
+    if risk == "dynamic":
+        return not shell_is_safe(str(args.get("command", "")))
+    return risk == "confirm"
+
+
+def describe_action(name: str, args: dict) -> str:
+    """给用户看的操作说明（确认提示用）。"""
+    if name == "run_shell":
+        return f"在终端执行：{args.get('command', '')}"
+    if name == "run_applescript":
+        return f"执行 AppleScript：\n{args.get('script', '')}"
+    if name == "quit_app":
+        return f"退出应用：{args.get('name', '')}"
+    return f"{name} {json.dumps(args, ensure_ascii=False)}"
+
+
+# ── 执行 ─────────────────────────────────────────────────────────────
+
+
+@dataclass
+class ToolResult:
+    text: str                              # 返回给 LLM 的结果
+    image_png: bytes | None = None         # 截图（由 bot 发给用户）
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+def _clip(s: str) -> str:
+    s = s.strip()
+    if len(s) > MAX_OUTPUT:
+        s = s[:MAX_OUTPUT // 2] + f"\n…（省略 {len(s) - MAX_OUTPUT} 字符）…\n" + s[-MAX_OUTPUT // 2:]
+    return s or "（无输出）"
+
+
+def _run(argv: list[str], timeout: int = 60, cwd: str | None = None) -> tuple[int, str]:
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, cwd=cwd or WORK_DIR)
+        out = p.stdout + (("\n[stderr]\n" + p.stderr) if p.stderr.strip() else "")
+        return p.returncode, out
+    except subprocess.TimeoutExpired:
+        return -1, f"超时（{timeout}s）"
+    except FileNotFoundError as e:
+        return -1, f"命令不存在：{e}"
+
+
+def _osascript(script: str, timeout: int = 30) -> tuple[int, str]:
+    if not IS_MAC:
+        return -1, "仅支持 macOS（当前不是 Mac，无法执行 AppleScript）"
+    return _run(["osascript", "-e", script], timeout)
+
+
+def _mac_only() -> ToolResult | None:
+    return None if IS_MAC else ToolResult("仅支持 macOS：当前运行环境不是 Mac")
+
+
+def run_shell(command: str, timeout: int = 60) -> ToolResult:
+    code, out = _run([SHELL, "-lc", command], timeout=max(1, min(int(timeout or 60), 600)))
+    return ToolResult(f"退出码 {code}\n{_clip(out)}")
+
+
+def open_app(name: str) -> ToolResult:
+    if r := _mac_only():
+        return r
+    code, out = _run(["open", "-a", name])
+    return ToolResult("已打开 " + name if code == 0 else f"打开失败：{_clip(out)}")
+
+
+def quit_app(name: str) -> ToolResult:
+    code, out = _osascript(f'tell application "{name}" to quit')
+    return ToolResult("已退出 " + name if code == 0 else f"退出失败：{_clip(out)}")
+
+
+def open_url(url: str) -> ToolResult:
+    if r := _mac_only():
+        return r
+    if not re.match(r"^(https?|mailto|file)://|^mailto:", url):
+        url = "https://" + url
+    code, out = _run(["open", url])
+    return ToolResult("已打开 " + url if code == 0 else f"打开失败：{_clip(out)}")
+
+
+def list_apps() -> ToolResult:
+    code, out = _osascript(
+        'tell application "System Events"\n'
+        '  set front to name of first application process whose frontmost is true\n'
+        '  set apps to name of every application process whose background only is false\n'
+        'end tell\n'
+        'return "最前面：" & front & linefeed & "运行中：" & (apps as text)'
+    )
+    return ToolResult(_clip(out) if code == 0 else f"获取失败（可能需要“自动化/辅助功能”权限）：{_clip(out)}")
+
+
+def run_applescript(script: str) -> ToolResult:
+    code, out = _osascript(script, timeout=60)
+    return ToolResult(f"退出码 {code}\n{_clip(out)}")
+
+
+def system_status() -> ToolResult:
+    if not IS_MAC:
+        code, out = _run([SHELL, "-lc", "uname -a; uptime; df -h /"])
+        return ToolResult(_clip(out))
+    script = (
+        "sw_vers; echo; uptime; echo; pmset -g batt | tail -n +2; echo; df -h / | tail -1; echo; "
+        "memory_pressure | tail -1"
+    )
+    _, out = _run([SHELL, "-lc", script])
+    _, front = _osascript('tell application "System Events" to name of first application process whose frontmost is true')
+    return ToolResult(_clip(out + "\n最前面的应用：" + front.strip()))
+
+
+def set_volume(level: int) -> ToolResult:
+    level = max(0, min(100, int(level)))
+    code, out = _osascript(f"set volume output volume {level}")
+    return ToolResult(f"音量已设为 {level}" if code == 0 else f"设置失败：{_clip(out)}")
+
+
+def notify(message: str, title: str = "synneu") -> ToolResult:
+    msg = message.replace('"', '\\"')
+    ttl = (title or "synneu").replace('"', '\\"')
+    code, out = _osascript(f'display notification "{msg}" with title "{ttl}"')
+    return ToolResult("已发送通知" if code == 0 else f"通知失败：{_clip(out)}")
+
+
+def take_screenshot() -> bytes | None:
+    if not IS_MAC:
+        return None
+    path = os.path.join(tempfile.gettempdir(), f"synneu-shot-{int(time.time())}.png")
+    try:
+        # -x 不出声；-t png；缩到最长边 1600 以减小体积
+        code, _ = _run(["screencapture", "-x", "-t", "png", path], timeout=15)
+        if code != 0 or not os.path.exists(path):
+            return None
+        _run(["sips", "-Z", "1600", path], timeout=15)
+        with open(path, "rb") as f:
+            return f.read()
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+
+
+EXECUTORS: dict[str, Callable[..., ToolResult]] = {
+    "run_shell": run_shell,
+    "open_app": open_app,
+    "quit_app": quit_app,
+    "open_url": open_url,
+    "list_apps": list_apps,
+    "run_applescript": run_applescript,
+    "system_status": system_status,
+    "set_volume": set_volume,
+    "notify": notify,
+}
+
+
+def execute(name: str, args: dict, describe_image: Callable[[bytes], str] | None = None) -> ToolResult:
+    """同步执行工具（调用方放到线程里跑）。screenshot 需要 describe_image 回调（视觉模型）。"""
+    try:
+        if name == "screenshot":
+            png = take_screenshot()
+            if png is None:
+                return ToolResult("截图失败：当前不是 Mac，或没有“屏幕录制”权限")
+            text = "已截图并发给用户。"
+            if args.get("describe") and describe_image:
+                text += "\n屏幕内容：" + describe_image(png)
+            return ToolResult(text, image_png=png)
+        fn = EXECUTORS.get(name)
+        if fn is None:
+            return ToolResult(f"未知工具 {name}")
+        return fn(**args)
+    except TypeError as e:
+        return ToolResult(f"参数错误：{e}")
+    except Exception as e:  # 工具出错不能让 bot 崩溃
+        return ToolResult(f"执行出错：{e}")
+
+
+def png_data_url(png: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(png).decode()

@@ -1,0 +1,102 @@
+# mac_bot：在 Mac mini 上运行的 AI 成员
+
+`mac_bot` 以 **`@mac:synneu.io`** 的身份加入 synneu 私有通信网络。你可以用**文字或语音**让它操作这台 Mac 的**终端和应用**。它不在 Mac 上跑大模型：理解指令（LLM）、语音识别、语音合成都通过**模型网关**调用 Ubuntu 服务器（max395）上的本地模型。
+
+```
+ 手机 App ──文字──▶ Synapse ◀──同步──┐
+          ──语音──▶ LiveKit ◀──派发──┤          Mac mini（macOS 原生运行）
+                                      │   ┌──────────────────────────────────┐
+                                      └──▶│ matrix_bot.py   文字（@mac）       │
+                                          │ voice_agent.py  语音（mac-ai）     │
+                                          │   └─ mac_tools.py：终端 / 应用 /     │
+                                          │      AppleScript / 截图 / 系统状态   │
+                                          └──────────────┬───────────────────┘
+                                                         │ HTTP + 令牌
+                                          Ubuntu:8092 model-gateway
+                                            ├─ /v1/chat/completions → Ollama（qwen3.5、qwen3-vl）
+                                            └─ /v1/audio/*          → speech（SenseVoice / Kokoro）
+```
+
+> 为什么不用 Docker：Docker 在 macOS 上运行在 Linux 虚拟机里，控制不了宿主机的终端、应用和屏幕。所以 mac_bot 用 Python 虚拟环境原生运行，由 launchd 开机自启。
+
+## 能做什么
+
+| 工具 | 说明 | 是否需要确认（默认 risky 模式） |
+|---|---|---|
+| `run_shell` | 在 zsh 里执行命令 | 只读命令（`ls`、`df`、`git status`、`ps`…，不含重定向等）直接执行，**其余都要确认** |
+| `open_app` / `open_url` | 打开应用 / 网址 | 否 |
+| `quit_app` | 退出应用 | **是** |
+| `run_applescript` | 控制应用、输入文字、按键 | **是** |
+| `list_apps` / `system_status` | 运行中的应用、系统状态 | 否 |
+| `screenshot` | 截屏发到聊天里；可让视觉模型 `qwen3-vl` 描述屏幕内容 | 否 |
+| `set_volume` / `notify` | 调音量、发系统通知 | 否 |
+
+示例：“看看磁盘还剩多少空间”、“打开 Safari 访问 github.com”、“截个图看看屏幕上有什么”、“把音量调到 30”、“在 ~/code 里 git pull 一下”（需要确认）。
+
+## 安全
+
+- **只听主人的**：`.env` 里的 `OWNERS` 列出的账号才能下指令；其他人发的消息、打来的电话会被拒绝，非主人发出的邀请也不接受。
+- **确认由程序判断，不由 LLM 判断**：
+  - 文字：bot 发出“⚠️ 需要确认：…”，你回复「确认」才执行，回复「取消」放弃；发其他内容视为放弃。
+  - 语音：AI 复述要做的操作并询问；只有在它提出确认**之后**、你**最新说的一句话**里明确同意（且不含“不/别/取消”），操作才会执行。
+- **防止模型谎报**：模型没调用工具却声称“已执行”时，程序会纠正它，要求它真正调用工具（本地小模型偶尔会出现这种幻觉）。
+- 模型网关要求令牌，只开放推理接口；Ollama 的模型管理接口（拉取、删除）不开放。
+- `CONFIRM_MODE=always` 可以让所有操作都需要确认。
+
+## 安装（在 Mac mini 上）
+
+1. **服务器端**（Ubuntu，已完成的可跳过）：
+   ```bash
+   cd servers
+   ./scripts/init.sh                      # 生成 MAC_BOT_PASSWORD、MODEL_GATEWAY_TOKEN
+   docker compose up -d                   # 包含 model-gateway（8092）
+   ./scripts/create-users.sh <你的用户名>  # 创建 @mac 账号
+   grep -E 'MAC_BOT_PASSWORD|MODEL_GATEWAY_TOKEN|LIVEKIT_API' .env   # 下一步要用
+   ```
+   防火墙需要放行 8092/tcp（Mac 访问网关）。
+
+2. **Mac 上**：把 `servers/mac_bot/` 目录拷贝到 Mac（或 clone 整个仓库），然后：
+   ```bash
+   cd servers/mac_bot
+   cp .env.example .env    # 填写 MATRIX_PASSWORD、GATEWAY_TOKEN、LIVEKIT_API_SECRET、OWNERS
+   ./scripts/install.sh    # 安装 uv/Python 3.12/依赖，注册两个 launchd 服务并启动
+   tail -f ~/Library/Logs/synneu/*.log
+   ```
+   卸载：`./scripts/install.sh uninstall`。
+
+3. **macOS 权限**（首次使用相关功能时系统会弹窗；也可以在“系统设置 → 隐私与安全性”里手动添加 `.venv/bin/python`）：
+   | 权限 | 用于 |
+   |---|---|
+   | 自动化（Automation） | AppleScript 控制其他应用、`quit_app`、`list_apps` |
+   | 辅助功能（Accessibility） | System Events 输入文字和按键 |
+   | 屏幕录制（Screen Recording） | `screenshot` |
+   | 完全磁盘访问（可选） | 读取“文稿”“桌面”等受保护目录 |
+
+## 使用
+
+- App →“新聊天”→ **Mac mini**：文字指令。
+- 在和 Mac mini 的会话里点 📞：rtc-auth 看到房间里有 `@mac`，会派发 `mac-ai`，用语音操作 Mac。通话记录、执行的命令、截图都会写回这个会话。
+- 群聊里 `@mac` 才会回应。
+
+## 配置项
+
+见 `.env.example`。常用的几项：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `OWNERS` | — | **必填**，允许下指令的账号 |
+| `LLM_MODEL` | qwen3.5:9b | 换 `qwen3.5:35b` 工具调用更可靠，但更慢 |
+| `VISION_MODEL` | qwen3-vl:32b | 截图描述；留空则只发截图 |
+| `CONFIRM_MODE` | risky | risky / always / never |
+| `WORK_DIR` | ~ | 终端命令的工作目录 |
+
+## 测试
+
+```bash
+# 在 Mac 上（或任何能访问服务器的机器）：
+.venv/bin/python scripts/e2e_test.py --user <主人用户名> --password <密码> --gateway-token <MODEL_GATEWAY_TOKEN>
+```
+
+依次验证：只读命令直接执行 → 写文件要求确认 →「确认」后执行 →「取消」后不执行 → 语音通话派发 mac-ai → 语音提问后它调用终端并用语音回答。
+
+2026-12-22 在 Ubuntu 上模拟运行（macOS 专属工具返回“仅支持 macOS”），以上测试全部通过；在真实 Mac 上的打开应用、AppleScript、截图功能还没有实测。
