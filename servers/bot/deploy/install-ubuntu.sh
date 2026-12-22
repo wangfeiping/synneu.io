@@ -19,11 +19,9 @@ fi
 
 val() { grep -m1 "^$1=" .env | cut -d= -f2- | sed -e 's/^"\(.*\)"$/\1/'; }
 [[ -f .env ]] || { echo "✘ 没有 servers/.env，先运行 scripts/init.sh"; exit 1; }
-for k in SERVER_NAME ACCOUNT_USER UBUNTU_BOT_USER UBUNTU_BOT_PASSWORD GATEWAY_TOKEN_UBUNTU LIVEKIT_API_KEY LIVEKIT_API_SECRET; do
+for k in SERVER_NAME TEST_USER UBUNTU_BOT_USER UBUNTU_BOT_PASSWORD GATEWAY_TOKEN_UBUNTU LIVEKIT_API_KEY LIVEKIT_API_SECRET; do
   [[ -n $(val $k || true) ]] || { echo "✘ .env 里没有 $k，先运行 scripts/init.sh"; exit 1; }
 done
-# 测试账号的密码会打包进 APK，不能操作服务器
-[[ $(val ACCOUNT_USER) != "$(val TEST_USER)" ]] || { echo "✘ ACCOUNT_USER 不能是测试账号"; exit 1; }
 UV=$(command -v uv || true)
 [[ -n $UV || -z ${SUDO_USER:-} ]] || UV=$(getent passwd "$SUDO_USER" | cut -d: -f6)/.local/bin/uv
 [[ -x $UV ]] || { echo "✘ 没有找到 uv（https://docs.astral.sh/uv/）"; exit 1; }
@@ -53,7 +51,7 @@ install -d -m 700 /etc/synneu-bot
 HOMESERVER_URL=http://127.0.0.1:50000
 MATRIX_USER=@$(val UBUNTU_BOT_USER):$(val SERVER_NAME)
 MATRIX_PASSWORD=$(val UBUNTU_BOT_PASSWORD)
-ALLOWED_USERS=@$(val ACCOUNT_USER):$(val SERVER_NAME)
+ALLOWED_USERS=@$(val TEST_USER):$(val SERVER_NAME)
 GATEWAY_URL=http://127.0.0.1:50004/v1
 GATEWAY_TOKEN=$(val GATEWAY_TOKEN_UBUNTU)
 STATE_DIR=/var/lib/synneu-bot/state

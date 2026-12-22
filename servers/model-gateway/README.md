@@ -34,11 +34,11 @@ agent 有会话、会执行工具、会停下来等确认，所以不放在聊�
 | agent | 说明 |
 |---|---|
 | `mac.zeroclaw` | Mac 上的 ZeroClaw（本地模型） |
-| `mac.claude` | Mac 上的 Claude Code，用**用户本人**的登录运行官方 `claude` 程序。**只能授权给用户自己的令牌**；要给别人用，先改用 API 密钥 |
+| `mac.claude` | Mac 上的 Claude Code，用**你本人**的登录运行官方 `claude` 程序。**只能授权给你自己的令牌（`GATEWAY_TOKEN_PERSONAL`）**；要给别人用，先改用 API 密钥 |
 | `ubuntu.local` | @ubuntu 的本地模型和工具 |
 
 - 各主机上的 bot 主动连接网关登记 agent（`WS /agents/connect`，需要 `agent_host` 权限），网关不主动连接主机。
-- **没有“批准”接口。** 需要确认的操作由那台主机直接发到用户最近和它的 bot 私聊的房间，用户回复「确认 编号」才执行。网关被攻破也批准不了。
+- **没有“批准”接口。** 需要确认的操作由那台主机直接发到你最近和它的 bot 私聊的房间，你回复「确认 编号」才执行。网关被攻破也批准不了。
 - 任务在主机上执行，不受客户端断线、网关重启影响，重连后补发缺少的事件。主机上的 bot 重启则会话丢失。
 
 命令行使用：`python scripts/agent.py`（列出）、`python scripts/agent.py mac.claude "……"`。

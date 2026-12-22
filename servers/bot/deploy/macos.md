@@ -94,7 +94,7 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `ALLOWED_USERS` | — | **必填**，允许下指令的账号 |
+| `ALLOWED_USERS` | — | **必填**，允许下指令的账号：`@test:synneu.io` |
 | `LLM_MODEL` | chat-default | 逻辑模型名；换 `qwen3.5:35b` 工具调用更可靠，但更慢 |
 | `VISION_MODEL` | vision | 截图描述 |
 | `CONFIRM_MODE` | risky | risky / always / never |
@@ -104,7 +104,7 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 
 ```bash
 # 在 Mac 上（或任何能访问服务器的机器）：
-.venv/bin/python scripts/e2e_operator.py --user <用户用户名> --password <密码> --gateway-token <MODEL_GATEWAY_TOKEN>
+.venv/bin/python scripts/e2e_operator.py --user test --password <密码> --gateway-token <MODEL_GATEWAY_TOKEN>
 # --only text / --only voice 只跑一部分，两部分可以同时运行；BRAIN=zeroclaw 时加 --zeroclaw
 # Mac 上同时只能稳定接听一通电话，不要并行跑多个语音测试
 ```
@@ -113,7 +113,7 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 
 2026-12-23 在 Mac mini 上（`BRAIN=zeroclaw`）文字、语音、Claude Code 转发全部通过；`BRAIN=local` 时的打开应用、AppleScript、截图还没有在真实 Mac 上实测。
 
-注意：测试会用允许的账号私聊 @mac，之后 Claude Code 的通知会发到测试房间；在你自己的会话里给 @mac 发一条消息即可改回来。
+注意：测试会用 `@test` 私聊 @mac，之后 Claude Code 的通知会发到测试房间；在你自己的会话里给 @mac 发一条消息即可改回来。
 
 ## 在 tmux 里运行的 Claude Code
 

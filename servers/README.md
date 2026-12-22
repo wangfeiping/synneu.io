@@ -30,8 +30,7 @@
 
 | 账号 | 角色 | 实现 |
 |---|---|---|
-| `@<ACCOUNT_USER>:synneu.io` | **用户**（服务器管理员），密码见 `.env` 的 `ACCOUNT_PASSWORD` | App 里手动登录；密码不打包进 App。操作本机的 bot 应该只认它 |
-| `@test:synneu.io` | 测试账号（**普通用户**），密码见 `.env` 的 `TEST_PASSWORD` | App 登录页“使用测试账号”一键登录。密码能从 APK 提取，不要给它管理员身份，也不要设为 Ubuntu bot 的用户 |
+| `@test:synneu.io` | 账号（普通用户），密码见 `.env` 的 `TEST_PASSWORD` | App 登录页一键登录，或手动输入。能指挥 @mac、@ubuntu。默认打包会把密码内置进 APK，能提取出来，所以 **APK 不要外传** |
 | `@qwen:synneu.io` | 文字 AI（本地千问） | [`bot/`](./bot/README.md)，模型 `chat-default` |
 | `@claude:synneu.io` | 文字 AI（Claude） | [`bot/`](./bot/README.md)，模型 `claude`（需要 API key，默认不启动） |
 | `@voice:synneu.io` | 语音 AI（只聊天） | [`bot/`](./bot/README.md)，服务名 `voice-agent`，在 LiveKit 房间里的身份也是 `@voice:synneu.io` |
@@ -39,7 +38,7 @@
 | `@mac:synneu.io` | 操作 Mac mini 的 AI（文字 + 语音） | [`bot/`](./bot/deploy/macos.md)，在 Mac 上原生运行 |
 
 - **私聊**：AI 对每条消息都回复。**群聊**：只有被提到（`@qwen`、`千问`）时才回复。AI 之间不会互相触发，除非被明确提到。
-- **语音通话**：在任意会话里点电话图标即可通话。rtc-auth 用你的 Matrix 身份签发 LiveKit 令牌，并按房间成员派发语音 AI：房间里有 `@mac` 就由它接听，有 `@ubuntu` 就由它接听（两者只接用户的电话），否则由 `@voice` 接听。通话的文字记录会以接听者的身份写回这个 Matrix 房间。
+- **语音通话**：在任意会话里点电话图标即可通话。rtc-auth 用你的 Matrix 身份签发 LiveKit 令牌，并按房间成员派发语音 AI：房间里有 `@mac` 就由它接听，有 `@ubuntu` 就由它接听（两者只接 `@test` 的电话），否则由 `@voice` 接听。通话的文字记录会以接听者的身份写回这个 Matrix 房间。
 
 ## 服务清单
 
@@ -65,11 +64,12 @@
 cd servers
 ./scripts/init.sh                       # 生成 .env（随机密钥）、Synapse/LiveKit 配置，下载语音模型（约 530MB）
 docker compose up -d --build            # 启动全部服务
-./scripts/create-users.sh                # 创建用户（管理员）、测试账号 test 和 qwen/claude/voice/mac 四个 AI 账号
-./scripts/build-apk.sh                   # 构建安卓 APK（内置测试账号），输出 build/app/outputs/flutter-apk/
+./scripts/create-users.sh                # 创建账号 test 和 qwen/claude/voice/mac/ubuntu 五个 AI 账号
+./scripts/build-apk.sh                   # 构建安卓 APK（内置 test 账号），输出 build/app/outputs/flutter-apk/
 ```
 
-> 测试账号的密码会打包进 APK（能从安装包里提取出来），这种 APK 只发给自己或测试人员。正式使用前，用 `NO_TEST_ACCOUNT=1 ./scripts/build-apk.sh` 构建不含测试账号的 APK，并修改或停用 test 账号。
+> `@test` 的密码会打包进 APK（能从安装包里提取出来），而这个账号能指挥 @mac 和 @ubuntu：**拿到 APK 的人就能操作这两台机器**。APK 只装在自己的设备上；
+> 要发给别人，用 `NO_TEST_ACCOUNT=1 ./scripts/build-apk.sh` 构建不含账号的 APK。以前发出去过的话，先修改 `@test` 的密码。
 
 启用 Claude：在 `.env` 里填 `ANTHROPIC_API_KEY`（只有 model-gateway 会读取），然后执行 `docker compose --profile claude up -d`。@claude 每天的 token 上限是 `CLAUDE_TOKENS_PER_DAY`。
 
