@@ -7,6 +7,7 @@
   POST /v1/embeddings
   POST /v1/audio/transcriptions    语音识别
   POST /v1/audio/speech            语音合成（流式）
+  WS   /v1/duplex                  全双工语音，原样转发
   /v1/agents、/v1/sessions          各主机上的 agent，见 agents.py
 
 鉴权：Authorization: Bearer <令牌>（或 x-api-key）。每个调用方一个令牌，只能用配置里允许的模型。
@@ -27,7 +28,8 @@ from pathlib import Path
 import anthropic
 import httpx
 import uvicorn
-from fastapi import FastAPI, Request
+import websockets
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 
 import agents
@@ -63,6 +65,10 @@ app.include_router(agents.router)
 @app.exception_handler(ApiError)
 async def _api_error(_req: Request, e: ApiError):
     # 同时符合 OpenAI（error.message/code）和 Anthropic（type/error.type）的错误格式
+    return error_response(e)
+
+
+def error_response(e: ApiError) -> JSONResponse:
     return JSONResponse({"type": "error", "error": {"type": e.code, "message": e.message, "code": e.code}}, e.status)
 
 
@@ -363,6 +369,61 @@ async def speech(req: Request):
     async with running(call):
         r = await upstream(call, "/audio/speech", json={**body, "model": m.model})
     return CallStream(call, r.aiter_raw(), r.headers.get("content-type", "application/octet-stream"))
+
+
+@app.websocket("/v1/duplex")
+async def duplex(ws: WebSocket):
+    """全双工语音：鉴权后把两边的消息原样转发（协议见 duplex-ai/agent/agent.py）。正忙时直接拒绝，不排队。"""
+    try:
+        client = authenticate(ws)
+        m = pick_model(client, ws.query_params.get("model") or "duplex", "duplex")
+        call = Call(client, m, "duplex")
+        if call.gate.full():
+            raise ApiError(409, f"{m.name} 正忙：同一时间只能有 {call.gate.limit} 路通话", "busy")
+    except ApiError as e:
+        await ws.send_denial_response(error_response(e))
+        return
+    await call.start()          # 有空位，不会等待
+    up = None
+    try:
+        try:
+            up = await websockets.connect(m.provider.base_url, max_size=None, ping_interval=None, compression=None)
+        except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as e:
+            call.status = "error"
+            log.warning("%s: %r", m.provider.name, e)
+            await ws.send_denial_response(error_response(ApiError(502, f"{m.provider.name} 连接失败", "upstream_unavailable")))
+            return
+        await ws.accept()
+
+        async def to_model() -> None:
+            while (msg := await ws.receive())["type"] == "websocket.receive":
+                await up.send(msg["text"] if msg.get("text") is not None else msg["bytes"])
+
+        async def to_client() -> None:
+            async for msg in up:
+                call.saw_output()
+                await (ws.send_text(msg) if isinstance(msg, str) else ws.send_bytes(msg))
+
+        a, b = asyncio.create_task(to_model()), asyncio.create_task(to_client())
+        try:
+            await asyncio.wait({a, b}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in (a, b):
+                t.cancel()
+            await asyncio.gather(a, b, return_exceptions=True)
+        if up.close_code is not None and up.close_code not in (1000, 1001):
+            call.status = "error"
+            log.warning("%s 断开（%s）", m.provider.name, up.close_code)
+        try:
+            await ws.close(1011 if call.status == "error" else 1000)
+        except (RuntimeError, WebSocketDisconnect):
+            pass                # 对方已经断开
+    finally:
+        try:
+            if up:
+                await up.close()
+        finally:                # 处理过程被取消时也要释放名额
+            await asyncio.shield(call.close())
 
 
 def listen(addrs: list[str], port: int) -> list[socket.socket]:

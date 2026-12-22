@@ -70,13 +70,17 @@ def clean_reply(text: str) -> str:
 
 
 # 小模型常常只说“我来看看 / 用命令检查一下”，却没有调用工具就结束这一轮
-INTENT_RE = re.compile(r"(运行|执行|查看|检查|查询|打开|关闭|搜索|安装|删除|创建|看一?下|看看|看到|命令|稍等|正在|马上|这就)")
-NUDGE = ("（系统提示：你刚才只说了要做什么，没有调用任何工具，操作并没有发生。需要操作就现在直接调用工具；"
-         "如果不需要工具或做不到，就用一句话直接回答。不要重复刚才的话。）")
+INTENT_RE = re.compile(r"(运行|执行|查看|检查|查询|打开|关闭|搜索|安装|删除|创建|看一?下|查一?下|看看|看到|命令|稍等|正在|马上|这就)")
+# 没有调用工具却报出这台电脑的数据（如“磁盘还剩 128G”）：是编造的
+MADE_UP_RE = re.compile(r"(磁盘|硬盘|分区|内存|空间|文件系统|CPU|处理器|负载|电量|进程)[^。！？]{0,60}?\d+(\.\d+)?\s*(%|％|[KMGT]i?B?\b|个)", re.I | re.S)
+NUDGE = ("（系统提示：你刚才没有调用任何工具，所以操作并没有发生，说出的数据也不是查出来的。需要操作或查询这台电脑，"
+         "就现在直接调用工具，拿到结果后更正；如果不需要工具或做不到，就用一句话直接回答。不要重复刚才的话。）")
 
 
 def needs_nudge(reply: str, tools_used: bool) -> bool:
-    return not tools_used and len(reply) < 200 and bool(INTENT_RE.search(reply))
+    if tools_used:
+        return False
+    return bool(MADE_UP_RE.search(reply)) or (len(reply) < 200 and bool(INTENT_RE.search(reply)))
 
 
 def short_output(text: str, limit: int = 1500) -> str:

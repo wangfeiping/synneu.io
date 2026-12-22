@@ -1,6 +1,6 @@
-"""真全双工语音 AI：把 LiveKit 通话桥接到 MiniCPM-o 4.5（llama-omni-server 的 WebSocket /backend）。
+"""真全双工语音 AI：把 LiveKit 通话桥接到 MiniCPM-o 4.5（llama-omni-server，经 model-gateway 的 WS /v1/duplex）。
 
-和 voice-agent（语音识别 → 千问 → 语音合成）不同，这里是一个端到端语音模型，它一边听一边决定什么时候说话：
+和 bot/voice（语音识别 → 千问 → 语音合成）不同，这里是一个端到端语音模型，它一边听一边决定什么时候说话：
   - 用户的麦克风音频（16 kHz）每 1 秒一段送进模型，模型每段判断「听」还是「说」
   - 模型说话时边生成边返回 24 kHz 语音，播进 LiveKit 房间
   - 模型自己决定何时开口、何时停下；用户在 AI 说话时插话，会立即停止播放未播完的语音
@@ -44,7 +44,6 @@ LK_KEY = os.environ["LIVEKIT_API_KEY"]
 LK_SECRET = os.environ["LIVEKIT_API_SECRET"]
 # 调用 /v1/join 需要的共享密钥（rtc-auth 也配置同一个值）
 JOIN_SECRET = os.environ.get("DUPLEX_JOIN_SECRET") or LK_SECRET
-OMNI_WS = os.environ.get("OMNI_WS_URL", "ws://127.0.0.1:9060/backend")
 GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://127.0.0.1:50004/v1").rstrip("/")
 GATEWAY_TOKEN = os.environ.get("GATEWAY_TOKEN", "")
 HS = os.environ.get("HOMESERVER_URL", "http://127.0.0.1:50000").rstrip("/")
@@ -280,7 +279,9 @@ class DuplexCall:
                 if p.identity == self.caller and pub.track and pub.kind == rtc.TrackKind.KIND_AUDIO and not caller_track.done():
                     caller_track.set_result(pub.track)
 
-        self.ws = await websockets.connect(OMNI_WS, max_size=None, ping_interval=None)
+        self.ws = await websockets.connect(
+            f"{GATEWAY_URL.replace('http', 'ws', 1)}/duplex", max_size=None, ping_interval=None, compression=None,
+            additional_headers={"Authorization": f"Bearer {GATEWAY_TOKEN}"})
         init = {"type": "session.init", "payload": {"mode": "full_duplex", "config": {}}}
         if SYSTEM_PROMPT:
             init["payload"]["system_prompt"] = SYSTEM_PROMPT

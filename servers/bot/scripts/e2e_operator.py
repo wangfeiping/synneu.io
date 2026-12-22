@@ -186,10 +186,10 @@ async def security_tests(c, h):
 async def voice_test(c, h, room):
     from livekit import rtc
 
-    print("▶ 语音：在 @mac 私聊中通话 → 应派发 mac-ai")
+    print(f"▶ 语音：在 @{args.bot} 私聊中通话")
     r = await c.post(f"{AUTH}/v1/voice/token", headers=h, json={"room_id": room})
     info = r.json()
-    assert info.get("agent") == "mac-ai", f"应派发 mac-ai，实际 {info.get('agent')}"
+    assert info.get("agent") == f"{args.bot}-ai", f"应派发 {args.bot}-ai，实际 {info.get('agent')}"
     ok(f"rtc-auth 派发 {info['agent']}")
 
     gh = {"Authorization": f"Bearer {args.gateway_token}"}
@@ -207,7 +207,7 @@ async def voice_test(c, h, room):
     if lk.remote_participants:
         joined.set()
     await asyncio.wait_for(joined.wait(), 30)
-    ok("mac-ai 已入房")
+    ok(f"{args.bot}-ai 已入房")
 
     src = rtc.AudioSource(24000, 1, queue_size_ms=60)
     await lk.local_participant.publish_track(rtc.LocalAudioTrack.create_audio_track("mic", src),
@@ -262,7 +262,7 @@ async def voice_test(c, h, room):
     with wave.open(buf, "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000); w.writeframes(audio.tobytes())
     t = (await c.post(f"{GW}/audio/transcriptions", headers=gh, files={"file": ("a.wav", buf.getvalue())})).json()["text"]
-    ok(f"mac-ai 语音回答：{t}")
+    ok(f"{args.bot}-ai 语音回答：{t}")
     await lk.disconnect()
     await asyncio.sleep(2)
     tools = [b for b in await bodies(asked_at) if b.startswith("🔧")]

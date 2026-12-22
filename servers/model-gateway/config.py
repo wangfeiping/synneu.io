@@ -66,7 +66,7 @@ class Config:
         raw = _expand(yaml.safe_load(Path(path).read_text()))
         providers = {}
         for n, p in raw["providers"].items():
-            if p["type"] not in ("openai", "anthropic"):
+            if p["type"] not in ("openai", "anthropic", "duplex"):
                 raise ValueError(f"供应商 {n}：未知类型 {p['type']}")
             providers[n] = Provider(name=n, **{**p, "base_url": p["base_url"].rstrip("/")})
         models = {n: Model(name=n, **{**m, "provider": providers[m["provider"]]}) for n, m in raw["models"].items()}

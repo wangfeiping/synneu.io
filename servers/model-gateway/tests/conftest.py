@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.testclient import TestClient
 
@@ -80,6 +80,19 @@ async def messages(req: Request):
     return Response("".join(out), media_type="text/event-stream")
 
 
+@fake.websocket("/backend")
+async def backend(ws: WebSocket):
+    await ws.accept()
+    while True:
+        m = await ws.receive()
+        if m["type"] != "websocket.receive":
+            return
+        if m.get("text") == "bye":
+            await ws.close()
+            return
+        await (ws.send_text("echo:" + m["text"]) if m.get("text") is not None else ws.send_bytes(m["bytes"]))
+
+
 @pytest.fixture(scope="session")
 def upstream():
     s = socket.socket()
@@ -106,7 +119,11 @@ providers:
   local: {{type: openai, base_url: "{upstream}/v1", max_concurrency: 2, reserved_realtime: 1}}
   anthropic: {{type: anthropic, base_url: "{upstream}", api_key: "${{KEY:-}}", paid: true}}
   nokey: {{type: anthropic, base_url: "{upstream}", paid: true}}
+  omni: {{type: duplex, base_url: "{upstream.replace('http', 'ws')}/backend", max_concurrency: 1}}
+  gone: {{type: duplex, base_url: "ws://127.0.0.1:1/x"}}
 models:
+  duplex: {{provider: omni, model: o, kind: duplex}}
+  gone: {{provider: gone, model: o, kind: duplex}}
   chat-default: {{provider: local, model: real, defaults: {{reasoning_effort: none}}}}
   claude: {{provider: anthropic, model: claude-opus-5-5, defaults: {{reasoning_effort: medium}}}}
   nokey: {{provider: nokey, model: x}}
@@ -115,7 +132,7 @@ models:
 clients:
   bot: {{token: {T_BOT}, models: [chat-default, claude, stt, tts]}}
   cl: {{token: {T_CLAUDE}, models: [claude, nokey], paid_tokens_per_day: 200}}
-  host: {{token: {T_HOST}, agent_host: pc}}
+  host: {{token: {T_HOST}, models: [duplex, gone], agent_host: pc}}
   personal: {{token: {T_PERSONAL}, agents: [pc.local, pc.other]}}
   disabled: {{token: "${{NOPE:-}}", models: [claude]}}
 """)

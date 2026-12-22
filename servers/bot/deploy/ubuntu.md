@@ -1,6 +1,6 @@
 # @ubuntu：在运行本项目的服务器上运行
 
-配置 `profiles/ubuntu.yaml`，账号 `@ubuntu:synneu.io`。在聊天里查看这台服务器的状态，经你确认后执行操作。
+配置 `profiles/ubuntu.yaml`，账号 `@ubuntu:synneu.io`。在聊天或通话里查看这台服务器的状态，经你确认后执行操作。
 这台机器存放全部密钥和数据，所以 bot 用**专用低权限用户 + systemd 沙箱**运行，不在容器里，也不用你的账号。
 
 ## 安装 / 更新
@@ -13,12 +13,17 @@ docker compose up -d model-gateway
 sudo ./bot/deploy/install-ubuntu.sh        # 安装，结束时自动检查权限；更新代码后重新运行即可
 ```
 
-卸载：`sudo ./bot/deploy/install-ubuntu.sh uninstall`（保留 `/var/lib/synneu-bot` 和系统用户）。
+卸载：`sudo ./bot/deploy/install-ubuntu.sh uninstall`（保留 `/var/lib/synneu-bot`、`/var/lib/synneu-bot-voice` 和系统用户）。
+
+| 服务 | 系统用户 | 用途 |
+|---|---|---|
+| `synneu-bot` | `synneu-bot` | 文字，并向网关提供 `ubuntu.local` |
+| `synneu-bot-voice` | `synneu-voice` | 接听用户的通话 |
 
 | 位置 | 内容 | bot 的权限 |
 |---|---|---|
 | `/opt/synneu-bot` | 程序和 Python 环境 | 只读 |
-| `/etc/synneu-bot/env` | 密码和令牌，由 systemd 传给进程 | 读不到 |
+| `/etc/synneu-bot/env`、`voice.env` | 密码和令牌，由 systemd 传给进程 | 读不到 |
 | `/var/lib/synneu-bot` | 家目录、状态、命令的工作目录 | 可写（唯一的） |
 | `/usr/local/lib/synneu-bot/op` | 以 root 执行的固定操作 | 只能触发 |
 
@@ -29,12 +34,13 @@ sudo ./bot/deploy/install-ubuntu.sh        # 安装，结束时自动检查权�
 | `system_status` | 负载、内存、磁盘、GPU、启动失败的服务 | 否 |
 | `service_status` / `service_logs` | 各容器和 Ollama 的状态、最近日志 | 否 |
 | `restart_service` | 重启某个服务（不含 postgres） | **要** |
-| `run_shell` | 执行命令；只读命令直接执行 | 其余**要，而且只接受文字确认** |
+| `run_shell` | 执行命令；只读命令直接执行 | 其余**要，而且只接受文字确认**，通话里提出会请你改用文字 |
 
 用户是 `.env` 里的 `ACCOUNT_USER`。测试账号的密码会打包进 APK，安装脚本拒绝把它设为用户。
 
 ## 权限边界
 
+- 通话端单独用一个系统用户：它有 LiveKit 密钥，能冒充任何人打电话（包括用允许的账号打给 @mac），文字端执行的命令读不到它。
 - 系统用户 `synneu-bot` 不属于任何其他组；安装脚本发现它在别的组里会拒绝继续。
 - 沙箱里看不到 `/home`（包括 `servers/.env` 和 `data/`）和 docker；系统目录只读；不能提升权限，`sudo` 无效。
 - 需要 root 的操作写死在 `deploy/ubuntu/op` 里（状态、日志、重启名单内的服务）。polkit 只允许 bot **启动** `synneu-op@<操作>` 这一种单元。
@@ -51,11 +57,13 @@ sudo journalctl -t synneu-bot-audit        # bot 只能追加，不能修改
 ```
 
 `/var/lib/synneu-bot/state/audit.jsonl` 是同样内容的副本，bot 自己可写，以系统日志为准。
-运行日志：`journalctl -u synneu-bot -f`。
+运行日志：`journalctl -u synneu-bot -u synneu-bot-voice -f`。
 
 ## 测试
 
 ```bash
 python bot/scripts/e2e_operator.py --bot ubuntu --only text --user <用户> --password <密码>
 python bot/scripts/e2e_operator.py --bot ubuntu --only security --other test:<密码> --user <用户> --password <密码>
+python bot/scripts/e2e_operator.py --bot ubuntu --only voice --gateway-token <MODEL_GATEWAY_TOKEN> --user <用户> --password <密码>
+# 语音测试共用显卡，逐个运行
 ```

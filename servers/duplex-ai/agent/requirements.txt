@@ -1,6 +1,6 @@
 livekit==1.4.0
 livekit-api==1.2.3
-websockets>=13,<16
+websockets>=14,<16
 httpx==0.28.1
 numpy>=2,<3
 fastapi>=0.115

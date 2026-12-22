@@ -21,3 +21,11 @@ def test_truncated_command():
     denied = denied_keys(p)
     assert rejected(ToolCall("1", "echo a && echo bcd; rm x"), denied) and not rejected(ToolCall("1", "echo c"), denied)
     assert "看不到" not in permission_action(Permission("Approve shell?", "approved: false, command: ls", "shell"))
+
+
+def test_made_up_data():
+    made_up = "好的，帮你统计各分区磁盘空间：\n\nroot 文件系统 / 使用 68%，还剩 128G 左右" + "，其他分区正常" * 40
+    assert needs_nudge(made_up, False) and not needs_nudge(made_up, True)
+    assert needs_nudge("内存还有 12 GB 可用", False)
+    assert not needs_nudge("一加一等于 2。", False)
+    assert not needs_nudge("1 GB 等于 1024 MB。", False)

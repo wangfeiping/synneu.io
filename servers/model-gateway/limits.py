@@ -21,6 +21,9 @@ class Gate:
     def _free(self, realtime: bool) -> bool:
         return self.active < self.limit - (0 if realtime else self.reserved)
 
+    def full(self) -> bool:
+        return bool(self.limit) and self.active >= self.limit
+
     async def acquire(self, realtime: bool) -> None:
         if not self.limit:
             return

@@ -38,7 +38,7 @@ VIRTUAL_ENV=$DIR/.venv uv pip install -q -r requirements-operator.txt
 echo "▶ 检查服务器连通性"
 set -a; source .env; set +a
 curl -fsS -m 5 "${HOMESERVER_URL}/health" >/dev/null && echo "  ✔ Matrix" || echo "  ✘ Matrix 连不上 ${HOMESERVER_URL}"
-code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${GATEWAY_TOKEN}" "${GATEWAY_URL}/models")
+code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${GATEWAY_TOKEN}" "${GATEWAY_URL}/models" || true)   # 连不上时是 000，不能让 set -e 中止安装
 [[ $code == 200 ]] && echo "  ✔ 模型网关" || echo "  ✘ 模型网关返回 $code（检查 GATEWAY_URL / GATEWAY_TOKEN）"
 
 mkdir -p "$LA" "$LOGS"

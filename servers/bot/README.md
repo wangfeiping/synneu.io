@@ -6,23 +6,24 @@
 |---|---|---|---|
 | `qwen` | @qwen | Ubuntu 容器 | 只聊天（本地千问） |
 | `claude` | @claude | Ubuntu 容器 | 只聊天（Claude API，付费，有每日额度） |
-| `ubuntu` | @ubuntu | Ubuntu 本机，专用低权限用户 | 操作服务器，见 [`deploy/ubuntu.md`](./deploy/ubuntu.md) |
+| `voice` | @voice | Ubuntu 容器 | 只聊天（语音通话） |
+| `ubuntu` | @ubuntu | Ubuntu 本机，专用低权限用户 | 操作服务器（文字、语音），见 [`deploy/ubuntu.md`](./deploy/ubuntu.md) |
 | `mac` | @mac | Mac mini 原生 | 操作 Mac、转发 Claude Code、语音，见 [`deploy/macos.md`](./deploy/macos.md) |
 
 ```
-main.py             启动文字 bot（BOT_PROFILE 指定配置）
+main.py             启动文字端（BOT_PROFILE 指定配置）；语音端是 python -m voice.agent start
 core/               配置、Matrix、网关调用、主循环和聊天
 policy/             shell：命令风险判断（safe 直接执行 / confirm 要确认 / deny 拒绝）；audit：审计日志
 tools/              工具：common（登记、判断、执行）、macos、linux、display
 agents/             操作本机：host_operator（工具循环和确认）、ZeroClaw、Claude Code；connector / runners：把本机 agent 提供给网关
-voice/              语音端（LiveKit Agents）
+voice/              语音端（LiveKit Agents）：agent（通话流程，所有配置共用）、operator_agents（通话中操作本机）
 profiles/           各 bot 的配置
 deploy/             部署脚本和说明
 ```
 
 ## 安全
 
-- 能不能操作本机只看配置里的 `tools` / `brain` / `claude_code`。三项都没有就是只聊天的 bot；它的镜像里**没有** `tools/`、`agents/`、`policy/`，配置写错也操作不了任何东西。
+- 能不能操作本机只看配置里的 `tools` / `brain` / `claude_code` / `agents`。都没有就是只聊天的 bot；它的镜像里**没有** `tools/`、`agents/`、`policy/`，配置写错也操作不了任何东西。
 - 能操作本机但 `allowed_users` 为空、`confirm` 或 `brain` 写错、有不认识的配置项时，**拒绝启动**。
 - **只听指定账号的**：其他人的消息、电话和邀请都不接受。
 - 命令按参数级白名单判断（`policy/shell.py`）：认识的只读命令直接执行；指向密钥、密码文件的拒绝，确认了也不执行；其余都要确认。
@@ -35,7 +36,8 @@ deploy/             部署脚本和说明
 - ZeroClaw 会截断长命令，这时确认提示会注明看不到后半段。
 - 「停」中断本房间正在执行的命令，连同它的子进程。
 - 每个操作都写审计日志（`STATE_DIR/audit.jsonl`，Linux 上另写系统日志）。命令拿不到 bot 自己的密码和令牌。
-- 模型没调用工具却声称“已执行”时，程序会提醒它真正调用工具。
+- 模型没调用工具却声称“已执行”，或报出这台电脑的数据（如“磁盘还剩 128G”）时，程序会要求它真正调用工具并更正。
+  语音里编造的话可能已经念出口，以聊天里的 🔧 执行记录为准：没有 🔧 就没有真正查过。
 
 ## 回应规则
 
@@ -46,7 +48,8 @@ deploy/             部署脚本和说明
 1. 新建 `profiles/<名字>.yaml`（可用的配置项见 `core/settings.py` 的 `KEYS`）；
 2. 在 `model-gateway/config.yaml` 的 `clients` 里加一项，令牌放 `.env`；
 3. 创建 Matrix 账号（`scripts/create-users.sh`），把用户名加进各配置的 `other_bots`（默认值在 `core/settings.py`）；
-4. 只聊天的在 `docker-compose.yml` 里仿照 `qwen-bot` 加一个服务，并在 `Dockerfile` 里复制它的配置；要操作本机的必须直接运行在那台机器上。
+4. 要接听通话的，在配置里写 `voice.agent_name`，并加进 `docker-compose.yml` 里 rtc-auth 的 `VOICE_AGENTS`；
+5. 只聊天的在 `docker-compose.yml` 里仿照 `qwen-bot` 加一个服务，并在 `Dockerfile` 里复制它的配置；要操作本机的必须直接运行在那台机器上。
 
 ## 测试
 

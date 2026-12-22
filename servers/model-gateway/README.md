@@ -14,6 +14,7 @@
 | `POST /messages` | Anthropic 原生格式，需要提示缓存等 Claude 专有功能时用 |
 | `POST /embeddings` | 向量（还没有配置模型） |
 | `POST /audio/transcriptions`、`/audio/speech` | 语音识别、语音合成（流式） |
+| `WS /duplex` | 全双工语音，鉴权后原样转发给 omni。同时只能一路，正忙返回 409 |
 
 ## agent 接口
 
@@ -48,6 +49,7 @@ agent 有会话、会执行工具、会停下来等确认，所以不放在聊�
 |---|---|
 | `chat-default` | 本地 `QWEN_MODEL` |
 | `voice-chat` | 本地 `VOICE_LLM_MODEL` |
+| `duplex` | 本地 omni（MiniCPM-o 4.5），只用于 `WS /duplex` |
 | `vision` | 本地 qwen3-vl |
 | `claude` | Anthropic `CLAUDE_MODEL`（付费） |
 | `stt` / `tts` | 本地 SenseVoice / Kokoro |

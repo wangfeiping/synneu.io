@@ -34,12 +34,12 @@
 | `@test:synneu.io` | 测试账号（**普通用户**），密码见 `.env` 的 `TEST_PASSWORD` | App 登录页“使用测试账号”一键登录。密码能从 APK 提取，不要给它管理员身份，也不要设为 Ubuntu bot 的用户 |
 | `@qwen:synneu.io` | 文字 AI（本地千问） | [`bot/`](./bot/README.md)，模型 `chat-default` |
 | `@claude:synneu.io` | 文字 AI（Claude） | [`bot/`](./bot/README.md)，模型 `claude`（需要 API key，默认不启动） |
-| `@voice:synneu.io` | 语音 AI | `voice-agent/`，在 LiveKit 房间里的身份也是 `@voice:synneu.io` |
-| `@ubuntu:synneu.io` | 操作这台服务器的 AI（文字） | [`bot/`](./bot/deploy/ubuntu.md)，systemd 服务，专用低权限用户 |
+| `@voice:synneu.io` | 语音 AI（只聊天） | [`bot/`](./bot/README.md)，服务名 `voice-agent`，在 LiveKit 房间里的身份也是 `@voice:synneu.io` |
+| `@ubuntu:synneu.io` | 操作这台服务器的 AI（文字 + 语音） | [`bot/`](./bot/deploy/ubuntu.md)，systemd 服务，专用低权限用户 |
 | `@mac:synneu.io` | 操作 Mac mini 的 AI（文字 + 语音） | [`bot/`](./bot/deploy/macos.md)，在 Mac 上原生运行 |
 
 - **私聊**：AI 对每条消息都回复。**群聊**：只有被提到（`@qwen`、`千问`）时才回复。AI 之间不会互相触发，除非被明确提到。
-- **语音通话**：在任意会话里点电话图标即可通话。rtc-auth 用你的 Matrix 身份签发 LiveKit 令牌，并按房间成员派发语音 AI：房间里有 `@mac` 就派 `mac-ai`（Mac 上的语音端），否则派 `@voice`。通话的文字记录会以 `@voice` 的身份写回这个 Matrix 房间。
+- **语音通话**：在任意会话里点电话图标即可通话。rtc-auth 用你的 Matrix 身份签发 LiveKit 令牌，并按房间成员派发语音 AI：房间里有 `@mac` 就由它接听，有 `@ubuntu` 就由它接听（两者只接用户的电话），否则由 `@voice` 接听。通话的文字记录会以接听者的身份写回这个 Matrix 房间。
 
 ## 服务清单
 
@@ -49,13 +49,13 @@
 | livekit | 50002 信令 / 50003 ICE-TCP / UDP 50000–50100 | WebRTC SFU，host 网络 |
 | rtc-auth | 50001 | Matrix access token → LiveKit 令牌（作用同 lk-jwt-service） |
 | speech | 127.0.0.1:8091 | OpenAI 兼容 `/v1/audio/transcriptions`、`/v1/audio/speech`（sherpa-onnx CPU） |
-| voice-agent | — | LiveKit Agents：Silero VAD → SenseVoice → qwen3.5 → Kokoro，支持打断 |
+| voice-agent | — | `bot/` 的 `voice` 配置，LiveKit Agents：Silero VAD → SenseVoice → qwen3.5 → Kokoro，支持打断 |
 | qwen-bot | — | Matrix 文字 AI，流式输出（编辑消息） |
 | claude-bot | — | profile `claude` |
 | element | 50005 | profile `web`，桌面浏览器客户端（可选，见下文“限制”） |
 | model-gateway | 50004（仅本机和局域网 IPv4） | **所有 AI 和 agent 调用的统一入口**，见 [`model-gateway/`](./model-gateway/README.md) |
-| omni | 127.0.0.1:9060 | profile `duplex`：真全双工语音模型 MiniCPM-o 4.5（llama.cpp-omni，AMD GPU） |
-| duplex-agent | 50006 | profile `duplex`：把 LiveKit 通话桥接到 omni，rtc-auth 调用（需密钥） |
+| omni | 127.0.0.1:9060 | profile `duplex`：真全双工语音模型 MiniCPM-o 4.5（llama.cpp-omni，AMD GPU），只由 model-gateway 访问 |
+| duplex-agent | 50006 | profile `duplex`：把 LiveKit 通话经 model-gateway 桥接到 omni，rtc-auth 调用（需密钥） |
 
 ## 部署
 
@@ -105,11 +105,9 @@ python scripts/e2e_test.py --user <用户名> --password <密码> --gateway-toke
 | TCP 50004 | model-gateway（需令牌）。只监听本机和 `GATEWAY_BIND`（默认 `PUBLIC_HOST`），**不监听 IPv6**，公网访问不到 |
 | TCP 50005 | Element Web（profile `web`） |
 | TCP 50006 | duplex-agent（rtc-auth 调用，需密钥） |
-| TCP 50007 | voice-agent 健康检查 |
-| TCP 50008 | @mac 语音健康检查（在 Mac mini 上） |
 | UDP 50000–50100 | LiveKit 媒体 |
 
-只在本机 127.0.0.1 监听、不对外的：speech 8091、omni 9060、Ollama 11434。容器内部端口（synapse 8008、rtc-auth 8090）不占用宿主机端口。
+只在本机 127.0.0.1 监听、不对外的：speech 8091、omni 9060、Ollama 11434、语音端健康检查 50007（@voice）和 50008（@ubuntu；Mac mini 上是 @mac）。容器内部端口（synapse 8008、rtc-auth 8090）不占用宿主机端口。
 
 - 路由器（SoftBank）的 IPv6 过滤：方向 WAN→LAN、动作许可、目的地址填本机 IPv6，TCP 和 UDP 各一条 50000–50100。
 - App 默认服务器在打包时决定：环境变量 `SYNNEU_SERVER_HOST`（IPv4 / IPv6 / 域名，本机已写进 `~/.profile`，值为公网 IPv6），
@@ -194,12 +192,13 @@ servers/
 │   ├── create-users.sh     # 创建账号
 │   ├── download-duplex-models.sh  # 下载真全双工模型
 │   ├── e2e_test.py         # 端到端测试
-│   └── e2e_duplex_test.py  # 真全双工端到端测试
+│   ├── e2e_duplex_test.py  # 真全双工端到端测试
+│   ├── e2e_agents.py       # agent 接口端到端测试
+│   └── agent.py            # 命令行使用各主机上的 agent
 ├── rtc-auth/               # Matrix → LiveKit 令牌
 ├── speech/                 # 本地 STT/TTS（OpenAI 兼容）
-├── voice-agent/            # 语音 AI（LiveKit Agents）
 ├── duplex-ai/              # 真全双工：omni（模型服务 Dockerfile + 补丁）、agent（LiveKit 桥接）
-├── bot/                    # AI 成员：qwen / claude（容器）、ubuntu（本机 systemd）、mac（Mac mini 原生运行）
+├── bot/                    # AI 成员：qwen / claude / voice（容器）、ubuntu（本机 systemd）、mac（Mac mini 原生运行）
 ├── model-gateway/          # 统一 AI 网关（鉴权、路由、格式转换、额度、记录）
 ├── livekit/  element/      # 生成的配置（不进 git）
 └── data/                   # 数据库、媒体、模型、bot 状态（不进 git）

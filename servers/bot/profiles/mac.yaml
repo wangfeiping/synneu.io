@@ -9,6 +9,9 @@ tools: [macos]
 claude_code: true
 confirm: "${CONFIRM_MODE:-risky}"
 work_dir: "${WORK_DIR:-~}"
+voice:
+  agent_name: mac-ai    # 对应 docker-compose.yml 里 rtc-auth 的 VOICE_AGENTS
+  greeting: "你好，我是{name}，可以帮你操作这台 Mac。"
 agents:                 # 经网关 /v1/agents 提供，需要确认的操作仍由用户在聊天里确认
   host: mac
   offer: [zeroclaw, claude]     # claude 用用户本人的订阅，网关里只能授权给用户自己的令牌

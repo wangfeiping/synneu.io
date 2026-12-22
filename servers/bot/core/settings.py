@@ -47,7 +47,7 @@ def _names(v) -> set[str]:
 
 
 KEYS = {"user", "display_name", "model", "vision_model", "system_prompt", "other_bots", "allowed_users", "brain", "tools", "confirm",
-        "claude_code", "work_dir", "agents"}
+        "claude_code", "work_dir", "agents", "voice"}
 
 load_env(ROOT / ".env")
 PROFILE = os.environ.get("BOT_PROFILE", "")
@@ -79,6 +79,7 @@ CLAUDE_CODE = str(_p.get("claude_code") or "").lower() in ("1", "true", "yes", "
 CONFIRM_MODE: str = _p.get("confirm") or "risky"                            # risky | always | never
 WORK_DIR = os.path.expanduser(_p.get("work_dir") or "~")
 AGENTS: dict = _p.get("agents") or {}   # 提供给网关的 agent：{host: 网关里登记的主机名, offer: [local | zeroclaw | claude]}
+VOICE: dict = {k: v.replace("{name}", DISPLAY_NAME) for k, v in (_p.get("voice") or {}).items()}     # 接听通话：{agent_name: rtc-auth 派发用的名字, greeting: 接通后说的第一句话}
 OPERATOR = bool(AGENTS or TOOLS or CLAUDE_CODE or BRAIN != "none")
 
 if BRAIN not in ("none", "local", "zeroclaw"):

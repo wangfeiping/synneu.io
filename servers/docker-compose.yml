@@ -78,7 +78,7 @@ services:
       LIVEKIT_PUBLIC_URL: ws://${PUBLIC_HOST}:50002
       LIVEKIT_PORT: "50002"
       # 语音 AI 列表：agent_name=Matrix 账号。房间里有哪个 AI 账号就派发哪个，都没有时用第一个
-      VOICE_AGENTS: "voice-ai=@${VOICE_BOT_USER}:${SERVER_NAME},mac-ai=@${MAC_BOT_USER}:${SERVER_NAME}"
+      VOICE_AGENTS: "voice-ai=@${VOICE_BOT_USER}:${SERVER_NAME},mac-ai=@${MAC_BOT_USER}:${SERVER_NAME},ubuntu-ai=@${UBUNTU_BOT_USER}:${SERVER_NAME}"
       # 真全双工（profile duplex）：duplex-agent 跑在宿主机网络上
       DUPLEX_AGENT_URL: ${DUPLEX_AGENT_URL:-http://host.docker.internal:50006}
     extra_hosts:
@@ -136,7 +136,7 @@ services:
 
   # ── AI 账号 ──────────────────────────────────────────────────────
   voice-agent:
-    build: ./voice-agent
+    build: {context: ./bot, target: voice}
     restart: unless-stopped
     network_mode: host
     depends_on: [livekit, model-gateway]
@@ -144,8 +144,8 @@ services:
       LIVEKIT_URL: ws://127.0.0.1:50002
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
-      AGENT_HTTP_PORT: "50007"   # LiveKit Agents 健康检查（默认 8081）
-      AGENT_NAME: voice-ai
+      AGENT_HTTP_PORT: "50007"   # LiveKit Agents 健康检查（只监听 127.0.0.1）
+      BOT_PROFILE: voice         # bot/profiles/voice.yaml
       GATEWAY_URL: http://127.0.0.1:50004/v1
       GATEWAY_TOKEN: ${GATEWAY_TOKEN_VOICE}
       HOMESERVER_URL: http://127.0.0.1:50000
@@ -202,7 +202,7 @@ services:
     volumes:
       - ./data/models/MiniCPM-o-4_5-gguf:/models:ro
     ports:
-      - "127.0.0.1:9060:9060"   # 只给本机的 duplex-agent 用
+      - "127.0.0.1:9060:9060"   # 只给本机的 model-gateway 用
 
   # 把 LiveKit 通话桥接到 omni：用户音频每秒一段送进模型，模型的语音播回房间
   duplex-agent:
@@ -215,7 +215,6 @@ services:
       LIVEKIT_URL: ws://127.0.0.1:50002
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
-      OMNI_WS_URL: ws://127.0.0.1:9060/backend
       GATEWAY_URL: http://127.0.0.1:50004/v1
       GATEWAY_TOKEN: ${GATEWAY_TOKEN_DUPLEX}
       HOMESERVER_URL: http://127.0.0.1:50000
