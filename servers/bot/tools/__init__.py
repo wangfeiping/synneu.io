@@ -3,7 +3,8 @@ from importlib import import_module
 
 from core.settings import TOOLS
 from tools.common import (  # noqa: F401
-    REGISTRY, ToolResult, denied_reason, describe_action, execute, needs_confirmation, openai_tools, stop_running,
+    REGISTRY, ToolResult, denied_reason, describe_action, execute, needs_confirmation, openai_tools, scope, stop_running,
+    text_only,
 )
 
 for _name in TOOLS:

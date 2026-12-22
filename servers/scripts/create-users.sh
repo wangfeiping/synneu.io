@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 创建账号：用户（.env 的 ACCOUNT_USER，管理员）+ 测试账号（TEST_USER，普通用户）+ AI 账号（qwen / claude / voice / mac）。
+# 创建账号：用户（.env 的 ACCOUNT_USER，管理员）+ 测试账号（TEST_USER，普通用户）+ AI 账号（qwen / claude / voice / mac / ubuntu）。
 # 可重复执行。
 #   ./scripts/create-users.sh                 # 按 .env 创建
 #   ./scripts/create-users.sh <用户名> [密码]   # 另外再建一个普通账号
@@ -36,6 +36,7 @@ register "$QWEN_BOT_USER" "$QWEN_BOT_PASSWORD" no
 register "$CLAUDE_BOT_USER" "$CLAUDE_BOT_PASSWORD" no
 register "$VOICE_BOT_USER" "$VOICE_BOT_PASSWORD" no
 register "$MAC_BOT_USER" "$MAC_BOT_PASSWORD" no
+register "$UBUNTU_BOT_USER" "$UBUNTU_BOT_PASSWORD" no
 
 # 旧版本把测试账号建成了管理员：它的密码会打包进 APK，拿到的人能重置任何账号的密码，所以取消
 echo "▶ 确认测试账号不是管理员"

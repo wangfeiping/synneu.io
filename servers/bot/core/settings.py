@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import re
+import sys
 from pathlib import Path
 
 import yaml
@@ -84,6 +86,10 @@ if CONFIRM_MODE not in ("risky", "always", "never"):
     raise SystemExit(f"confirm 只能是 risky / always / never，现在是 {CONFIRM_MODE}")
 if OPERATOR and not ALLOWED_USERS:
     raise SystemExit(f"{PROFILE} 能操作本机，但没有设置允许的账号（allowed_users）：拒绝启动")
+
+if OPERATOR and sys.platform == "linux":
+    # 能执行命令的 bot：同一用户的其他进程（包括它自己执行的命令）不能从 /proc 读到它的环境变量和内存
+    ctypes.CDLL(None).prctl(4, 0)  # PR_SET_DUMPABLE
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)

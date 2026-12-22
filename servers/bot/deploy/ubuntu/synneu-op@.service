@@ -1,0 +1,11 @@
+[Unit]
+Description=synneu bot 的固定操作：%i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/synneu-bot/op %i
+Group=synneu-bot
+RuntimeDirectory=synneu-op
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=110

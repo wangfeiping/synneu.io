@@ -32,6 +32,7 @@ from agents.zeroclaw import Permission, ToolCall, TurnHandlers, ZeroClaw
 from agents.zeroclaw_bridge import STOP_RE, USE_ZEROCLAW, console, permission_action, tool_action
 from core.matrix import Matrix
 from core.settings import DISPLAY_NAME, GATEWAY_TOKEN, GATEWAY_URL, LLM_MODEL, MX_USER, OPERATOR, ALLOWED_USERS, SYSTEM_PROMPT
+from policy import audit
 
 log = logging.getLogger("bot.voice")
 AGENT_NAME = os.environ.get("VOICE_AGENT_NAME", "mac-ai")
@@ -60,8 +61,8 @@ VOICE_RULES = """
 
 
 class LocalAgent(Agent):
-    def __init__(self, poster: "TranscriptPoster | None") -> None:
-        self.poster = poster
+    def __init__(self, poster: "TranscriptPoster | None", caller: str) -> None:
+        self.poster, self.caller = poster, caller
         self.pending: tuple[str, dict] | None = None
         self.pending_at = 0.0
         self.last_user_text = ""
@@ -92,6 +93,10 @@ class LocalAgent(Agent):
 
         async def handler(raw_arguments: dict[str, object], context: RunContext) -> str:
             args = dict(raw_arguments or {})
+            if tools.needs_confirmation(name, args) and tools.text_only(name, args):
+                self.tool_called = True
+                return (f"没有执行：{tools.describe_action(name, args)}。这个操作风险较高，不接受语音确认。"
+                        "请告诉用户挂断后在文字聊天里提出，再用文字确认。")
             if tools.needs_confirmation(name, args):
                 self.pending, self.pending_at = (name, args), time.time()
                 return f"需要用户确认才能执行：{tools.describe_action(name, args)}。请向用户复述并询问是否确认。"
@@ -99,11 +104,11 @@ class LocalAgent(Agent):
 
         return function_tool(handler, raw_schema=spec)
 
-    async def _execute(self, name: str, args: dict) -> str:
+    async def _execute(self, name: str, args: dict, approved: bool = False) -> str:
         self.tool_called = True
         if self.poster:
             await self.poster.send(f"🔧 {tools.describe_action(name, args)}", tool=True)
-        result = await asyncio.to_thread(tools.execute, name, args)
+        result = await asyncio.to_thread(tools.execute, name, args, who=self.caller, via="语音", approved=approved)
         if result.image_png and self.poster:
             await self.poster.image(result.image_png)
         log.info("tool %s %s → %s", name, args, result.text[:200])
@@ -120,11 +125,13 @@ class LocalAgent(Agent):
             return "用户还没有明确确认（需要用户亲口说“确认”）。请再次询问用户。"
         name, args = self.pending
         self.pending = None
-        return await self._execute(name, args)
+        return await self._execute(name, args, approved=True)
 
     @function_tool
     async def cancel_pending_action(self, context: RunContext) -> str:
         """用户拒绝时，取消等待确认的操作。"""
+        if self.pending:
+            audit.record(self.caller, "语音", tools.describe_action(*self.pending), "cancelled")
         self.pending = None
         return "已取消。"
 
@@ -149,9 +156,9 @@ class ZeroClawVoiceAgent(Agent):
     - 用户说“停 / 取消”或插话打断正在执行的任务时，发 session/cancel（正在执行的命令连同子进程被结束）。
     """
 
-    def __init__(self, poster: "TranscriptPoster | None") -> None:
+    def __init__(self, poster: "TranscriptPoster | None", caller: str) -> None:
         super().__init__(instructions="（由 ZeroClaw 处理）")
-        self.poster = poster
+        self.poster, self.caller = poster, caller
         self.zc = ZeroClaw()
         self.sid: str | None = None
         self.task: asyncio.Task | None = None
@@ -229,6 +236,7 @@ class ZeroClawVoiceAgent(Agent):
             except asyncio.TimeoutError:
                 ok = None
             self.perm = None
+            audit.record(self.caller, "语音·zeroclaw", action, {True: "confirmed", False: "cancelled"}.get(ok, "expired"))
             if ok is True:
                 denied.difference_update(zc_bridge.denied_keys(p))
             else:
@@ -393,7 +401,7 @@ async def entrypoint(ctx: JobContext) -> None:
         },
     )
 
-    agent = ZeroClawVoiceAgent(poster) if USE_ZEROCLAW else LocalAgent(poster)
+    agent = (ZeroClawVoiceAgent if USE_ZEROCLAW else LocalAgent)(poster, caller)
     if USE_ZEROCLAW:
         ctx.add_shutdown_callback(agent.aclose)
 

@@ -25,6 +25,7 @@ from agents.zeroclaw_bridge import STOP_RE, USE_ZEROCLAW, console, permission_ac
 from core import gateway
 from core.bot import is_dm, mx, recent_messages, visible_body
 from core.settings import CLAUDE_CODE, MX_USER, ALLOWED_USERS, STATE_DIR, SYSTEM_PROMPT
+from policy import audit
 
 log = logging.getLogger("bot.operator")
 MAX_STEPS = 8
@@ -32,10 +33,11 @@ HISTORY_LIMIT = 20
 PENDING_TTL = 300
 CONFIRM_RE = re.compile(r"^\s*(确认|确定|执行|是|是的|好|好的|可以|同意|继续|yes|y|ok|okay)\s*[。.!！]*\s*$", re.I)
 # 模型没调用工具却声称做了某个操作（幻觉）
-CLAIM_RE = re.compile(r"(已|已经|成功|正在)(在终端)?(执行|运行|打开|关闭|退出|删除|创建|写入|修改|设置|发送|截图|完成)|需要确认|回复「确认」")
+CLAIM_RE = re.compile(r"(已|已经|成功|正在)(为您|为你|帮您|帮你)?(在终端)?(执行|运行|打开|关闭|退出|删除|创建|写入|修改|设置|发送|截图|完成|重启)|需要确认|回复「确认」"
+                      r"|请(您|你)?(先)?确认|是否(继续|确认|执行)|我(将|会)(为|帮)(您|你)")
 CANCEL_RE = re.compile(r"^\s*(取消|不|不要|否|算了|别|放弃|no|n|cancel)\s*[。.!！]*\s*$", re.I)
 
-busy: set[str] = set()
+busy: dict[str, list[tuple[str, str]]] = {}  # 正在处理的房间 → 排队的消息 (发送人, 内容)
 
 
 @dataclass
@@ -130,6 +132,7 @@ async def zc_run(room_id: str, turn: ZcTurn, sender: str, body: str) -> None:
             denied.difference_update(zc_bridge.denied_keys(p))
         else:
             denied.update(zc_bridge.denied_keys(p))
+        audit.record(sender, "文字·zeroclaw", action, {True: "confirmed", False: "cancelled"}.get(ok, "expired"))
         if ok is False:
             await mx.send_text(room_id, "已取消。", notice=True)
         turn.perm = None
@@ -182,11 +185,11 @@ async def zc_run(room_id: str, turn: ZcTurn, sender: str, body: str) -> None:
 # ── 工具调用循环 ─────────────────────────────────────────────────────
 
 
-async def run_tool(room_id: str, name: str, args: dict) -> str:
+async def run_tool(room_id: str, name: str, args: dict, who: str, approved: bool = False) -> str:
     # 工具日志里带上调用参数：之后作为对话历史里的工具调用记录（见 history()）
     await mx.send_text(room_id, f"🔧 {tools.describe_action(name, args)}", notice=True,
                        **{"io.synneu.tool": {"name": name, "args": args}})
-    result = await asyncio.to_thread(tools.execute, name, args)
+    result = await asyncio.to_thread(tools.execute, name, args, who=who, via="文字", approved=approved)
     if result.image_png:
         try:
             await mx.send_image(room_id, result.image_png)
@@ -196,7 +199,7 @@ async def run_tool(room_id: str, name: str, args: dict) -> str:
     return result.text
 
 
-async def process_calls(room_id: str, messages: list[dict], calls: list[dict]) -> bool:
+async def process_calls(room_id: str, messages: list[dict], calls: list[dict], who: str) -> bool:
     """依次执行工具调用。遇到需要确认的就挂起并返回 False。"""
     for i, call in enumerate(calls):
         name = call["function"]["name"]
@@ -213,27 +216,31 @@ async def process_calls(room_id: str, messages: list[dict], calls: list[dict]) -
                 **{"io.synneu.confirm": True},
             )
             return False
-        messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": await run_tool(room_id, name, args)})
+        messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": await run_tool(room_id, name, args, who)})
     return True
 
 
-# 用户明确写出了要执行的命令（“在终端执行 date”“运行：ls -la”），就按原样执行，不让模型改写
-EXPLICIT_CMD_RE = re.compile(r"(?:在终端|终端里|终端中)?(?:执行|运行)(?:命令)?[：:\s]+`?([A-Za-z./~][^`\n]*?)`?\s*$")
+# 用户明确写出了要执行的命令（“在终端执行：ls -la”“运行 date”）：直接按原样执行，不经过模型（小模型会改写，甚至谎称已执行）
+EXPLICIT_CMD_RE = re.compile(r"^(?:请|帮我|麻烦你?)?(?:在终端(?:里|中)?)?(?:执行|运行)(?:命令)?(\s*[：:]\s*`?|\s+`|\s+)([A-Za-z./~][^`\n]*?)`?\s*$")
 
 
 def explicit_command(messages: list[dict]) -> str | None:
-    last = next((m for m in reversed(messages) if m.get("role") == "user"), None)
-    if not last or last["content"].startswith("（系统提示"):
-        return None
-    m = EXPLICIT_CMD_RE.search(last["content"].strip())
-    return m.group(1).strip() if m else None
+    last = messages[-1] if messages and messages[-1]["role"] == "user" else None
+    m = EXPLICIT_CMD_RE.match(last["content"].strip()) if last else None
+    # 没有冒号或反引号时，只接受纯 ASCII 的（“运行 git pull 一下”还是交给模型理解）
+    return m[2].strip() if m and (re.search("[：:`]", m[1]) or m[2].isascii()) else None
 
 
-async def agent_loop(room_id: str, messages: list[dict], used_tool: bool = False) -> None:
+async def agent_loop(room_id: str, messages: list[dict], who: str, used_tool: bool = False) -> None:
     wanted = None if used_tool else explicit_command(messages)
     nudged = force = False
     for _ in range(MAX_STEPS):
-        msg = await gateway.chat(messages, tools=tools.openai_tools(), tool_choice="required" if force else None)
+        if wanted:
+            msg = {"tool_calls": [{"id": "explicit", "type": "function", "function": {
+                "name": "run_shell", "arguments": json.dumps({"command": wanted}, ensure_ascii=False)}}]}
+            wanted = None
+        else:
+            msg = await gateway.chat(messages, tools=tools.openai_tools(), tool_choice="required" if force else None)
         force = False
         calls = msg.get("tool_calls") or []
         if not calls:
@@ -244,39 +251,36 @@ async def agent_loop(room_id: str, messages: list[dict], used_tool: bool = False
                 # 不把编造的回答放进上下文，只追加提示后重试；同时请求强制调用工具（Ollama 目前会忽略 tool_choice）
                 nudged = force = True
                 messages.append({"role": "user", "content": "（系统提示：上一条请求需要调用工具来完成，不能直接给出结果。"
-                                 "请现在调用相应的工具；如果确实做不到，就如实简短说明原因。）"})
+                                 "请现在调用相应的工具（需要确认的操作，系统会自动请用户确认，不用口头询问）；如果确实做不到，就如实简短说明原因。）"})
                 continue
             await mx.send_text(room_id, text)
             return
-        if wanted and not used_tool and len(calls) == 1 and calls[0]["function"]["name"] == "run_shell":
-            args = json.loads(calls[0]["function"].get("arguments") or "{}")
-            if args.get("command", "").strip() != wanted:
-                log.warning("model changed explicit command %r → %r; using the user's", wanted, args.get("command"))
-                args["command"] = wanted
-                calls[0]["function"]["arguments"] = json.dumps(args, ensure_ascii=False)
         used_tool = True
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
-        if not await process_calls(room_id, messages, calls):
+        if not await process_calls(room_id, messages, calls, who):
             return  # 等待用户确认
     await mx.send_text(room_id, "（步骤太多，已停止。可以换个说法再试）", notice=True)
 
 
-async def resume(room_id: str, p: Pending, approved: bool) -> None:
+async def resume(room_id: str, p: Pending, approved: bool, who: str) -> None:
     first, rest = p.calls[0], p.calls[1:]
     name = first["function"]["name"]
     args = json.loads(first["function"].get("arguments") or "{}")
-    if approved:
-        result = await run_tool(room_id, name, args)
-    else:
-        result = "用户拒绝执行这个操作。"
-        await mx.send_text(room_id, "已取消。", notice=True)
-    p.messages.append({"role": "tool", "tool_call_id": first.get("id", ""), "content": result})
     if not approved:
-        for c in rest:
-            p.messages.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": "已跳过（用户拒绝了前一个操作）"})
-        rest = []
-    if await process_calls(room_id, p.messages, rest):
-        await agent_loop(room_id, p.messages, used_tool=True)
+        await abandon(room_id, p, who, "cancelled", "已取消。")
+        return
+    result = await run_tool(room_id, name, args, who, approved=True)
+    p.messages.append({"role": "tool", "tool_call_id": first.get("id", ""), "content": result})
+    if await process_calls(room_id, p.messages, rest, who):
+        await agent_loop(room_id, p.messages, who, used_tool=True)
+
+
+async def abandon(room_id: str, p: Pending, who: str, decision: str, text: str) -> None:
+    """放弃待确认的操作，并在房间里留下记录，让模型之后知道它没有执行（见 history()）。"""
+    fn = p.calls[0]["function"]
+    args = json.loads(fn.get("arguments") or "{}")
+    audit.record(who, "文字", tools.describe_action(fn["name"], args), decision)
+    await mx.send_text(room_id, text, notice=True, **{"io.synneu.cancelled": {"name": fn["name"], "args": args}})
 
 
 # ── 对话上下文 ───────────────────────────────────────────────────────
@@ -285,9 +289,9 @@ async def resume(room_id: str, p: Pending, approved: bool) -> None:
 async def history(room_id: str) -> list[dict]:
     items = []
     for eid, sender, c in await recent_messages(room_id, HISTORY_LIMIT * 3):
-        if any(k.startswith("io.synneu.") and k != "io.synneu.tool" for k in c):
+        t = c.get("io.synneu.tool") or c.get("io.synneu.cancelled")
+        if t is None and any(k.startswith("io.synneu.") for k in c):
             continue  # 通话记录、确认提示等系统消息不进入对话上下文
-        t = c.get("io.synneu.tool")
         if t is None and c.get("msgtype") not in ("m.text", None):
             continue  # 提示、图片等
         items.append((eid, sender, c, t))
@@ -299,7 +303,8 @@ async def history(room_id: str) -> list[dict]:
                 cid = "h" + eid[1:9]
                 msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": cid, "type": "function", "function": {
                     "name": t["name"], "arguments": json.dumps(t.get("args") or {}, ensure_ascii=False)}}]})
-                msgs.append({"role": "tool", "tool_call_id": cid, "content": "（已执行，结果见后面的回答）"})
+                msgs.append({"role": "tool", "tool_call_id": cid, "content": "（已执行，结果见后面的回答）"
+                             if "io.synneu.tool" in c else "用户取消了这个操作，没有执行。不要再提出或执行它。"})
             continue
         body = visible_body(c).strip()
         if not body or CONFIRM_RE.match(body) or CANCEL_RE.match(body) or STOP_RE.match(body):
@@ -405,36 +410,44 @@ async def handle(room_id: str, sender: str, body: str) -> None:
     if USE_ZEROCLAW:
         await zc_handle(room_id, sender, body)
     else:
-        await local_handle(room_id, body)
+        await local_handle(room_id, sender, body)
 
 
-async def local_handle(room_id: str, body: str) -> None:
+async def local_handle(room_id: str, sender: str, body: str) -> None:
     if room_id in busy:
         if STOP_RE.match(body):
-            n = await asyncio.to_thread(tools.stop_running)
+            n = await asyncio.to_thread(tools.stop_running, room_id)
             await mx.send_text(room_id, "⏹ 已中断正在执行的命令。" if n else "（当前没有正在执行的命令）", notice=True)
         else:
-            await mx.send_text(room_id, "上一个任务还在进行，请稍等；发「停」可以中断正在执行的命令。", notice=True)
+            busy[room_id].append((sender, body))
+            await mx.send_text(room_id, "（上一个任务还在进行，做完后接着处理；发「停」可以中断正在执行的命令）", notice=True)
         return
-    busy.add(room_id)
+    queue = busy[room_id] = [(sender, body)]
+    tools.scope.set(room_id)
     await mx.typing(room_id, True)
     try:
-        p = pending.pop(room_id, None)
-        if p and time.time() - p.created >= PENDING_TTL:
-            p = None
-        if CONFIRM_RE.match(body) or CANCEL_RE.match(body) or STOP_RE.match(body):
-            if p:
-                await resume(room_id, p, approved=bool(CONFIRM_RE.match(body)))
-            else:
-                # 不当作新请求发给模型，否则它可能理解成批准之前的操作
-                await mx.send_text(room_id, "当前没有等待确认或正在进行的操作。", notice=True)
-            return
-        if p:
-            await mx.send_text(room_id, "（之前待确认的操作已放弃）", notice=True)
-        await agent_loop(room_id, [{"role": "system", "content": SYSTEM_PROMPT}, *await history(room_id)])
+        while queue:
+            await local_turn(room_id, *queue.pop(0))
     except Exception as e:
         log.exception("handle failed")
         await mx.send_text(room_id, f"⚠️ 出错了：{e}", notice=True)
     finally:
-        busy.discard(room_id)
+        busy.pop(room_id, None)
         await mx.typing(room_id, False)
+
+
+async def local_turn(room_id: str, sender: str, body: str) -> None:
+    p = pending.pop(room_id, None)
+    if p and time.time() - p.created >= PENDING_TTL:
+        await abandon(room_id, p, sender, "expired", "（之前待确认的操作已超时）")
+        p = None
+    if CONFIRM_RE.match(body) or CANCEL_RE.match(body) or STOP_RE.match(body):
+        if p:
+            await resume(room_id, p, approved=bool(CONFIRM_RE.match(body)), who=sender)
+        else:
+            # 不当作新请求发给模型，否则它可能理解成批准之前的操作
+            await mx.send_text(room_id, "当前没有等待确认或正在进行的操作。", notice=True)
+        return
+    if p:
+        await abandon(room_id, p, sender, "expired", "（之前待确认的操作已放弃）")
+    await agent_loop(room_id, [{"role": "system", "content": SYSTEM_PROMPT}, *await history(room_id)], sender)

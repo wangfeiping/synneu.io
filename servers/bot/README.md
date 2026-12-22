@@ -6,13 +6,14 @@
 |---|---|---|---|
 | `qwen` | @qwen | Ubuntu 容器 | 只聊天（本地千问） |
 | `claude` | @claude | Ubuntu 容器 | 只聊天（Claude API，付费，有每日额度） |
+| `ubuntu` | @ubuntu | Ubuntu 本机，专用低权限用户 | 操作服务器，见 [`deploy/ubuntu.md`](./deploy/ubuntu.md) |
 | `mac` | @mac | Mac mini 原生 | 操作 Mac、转发 Claude Code、语音，见 [`deploy/macos.md`](./deploy/macos.md) |
 
 ```
 main.py             启动文字 bot（BOT_PROFILE 指定配置）
 core/               配置、Matrix、网关调用、主循环和聊天
-policy/shell.py     命令风险判断：safe 直接执行 / confirm 要确认 / deny 拒绝
-tools/              工具：common（登记、判断、执行）、macos、display
+policy/             shell：命令风险判断（safe 直接执行 / confirm 要确认 / deny 拒绝）；audit：审计日志
+tools/              工具：common（登记、判断、执行）、macos、linux、display
 agents/             操作本机：host_operator（工具循环和确认）、ZeroClaw、Claude Code
 voice/              语音端（LiveKit Agents）
 profiles/           各 bot 的配置
@@ -28,7 +29,10 @@ deploy/             部署脚本和说明
 - **确认由程序判断，不由模型判断**：
   - 文字：bot 发出“⚠️ 需要确认：…”，用户回复「确认」才执行，回复「取消」放弃；发其他内容视为放弃。
   - 语音：只有在 AI 提出确认**之后**、用户**最新说的一句话**里明确同意（且不含“不/别/取消”）才执行。
-- 「停」中断正在执行的命令，连同它的子进程。
+  - 标为 `high` 的操作（如 @ubuntu 的命令）只接受文字确认。
+- 用户写明命令时（“在终端执行：…”）按原样执行，不经过模型。
+- 「停」中断本房间正在执行的命令，连同它的子进程。
+- 每个操作都写审计日志（`STATE_DIR/audit.jsonl`，Linux 上另写系统日志）。命令拿不到 bot 自己的密码和令牌。
 - 模型没调用工具却声称“已执行”时，程序会提醒它真正调用工具。
 
 ## 回应规则
@@ -47,5 +51,5 @@ deploy/             部署脚本和说明
 ```bash
 pip install -r requirements-operator.txt pytest
 python -m pytest tests                   # 单元测试，不连接任何服务
-python scripts/e2e_operator.py --help    # 端到端测试 @mac
+python scripts/e2e_operator.py --help    # 端到端测试 @mac / @ubuntu
 ```

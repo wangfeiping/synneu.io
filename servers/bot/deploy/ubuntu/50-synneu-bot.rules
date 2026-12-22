@@ -1,0 +1,8 @@
+// synneu-bot 只能启动 synneu-op@<操作>.service，不能停止、修改或启动其他单元。操作名单由 op 脚本核对
+polkit.addRule(function (action, subject) {
+  if (subject.user != "synneu-bot") return polkit.Result.NOT_HANDLED;
+  if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("verb") == "start" &&
+      /^synneu-op@(status|(logs|restart):[a-z-]+)\.service$/.test(action.lookup("unit") || ""))
+    return polkit.Result.YES;
+  return polkit.Result.NO;
+});

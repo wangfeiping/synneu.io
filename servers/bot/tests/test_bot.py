@@ -12,7 +12,7 @@ import pytest
 
 import tools
 from agents import host_operator as op
-from core import bot, gateway
+from core import bot, gateway, settings
 from tools import common
 
 ROOT = Path(__file__).parent.parent
@@ -46,7 +46,32 @@ def test_registry():
 def test_execute_refuses_secrets(monkeypatch):
     monkeypatch.setattr(common, "CONFIRM_MODE", "never")
     monkeypatch.setattr(tools.REGISTRY["run_shell"], "fn", lambda **_: pytest.fail("不应执行"))
-    assert "已拒绝" in tools.execute("run_shell", {"command": "cat .env"}).text
+    assert "已拒绝" in tools.execute("run_shell", {"command": "cat .env"}, who="@me:x", via="文字").text
+    monkeypatch.setattr(common, "CONFIRM_MODE", "risky")
+    assert "需要用户确认" in tools.execute("run_shell", {"command": "rm x"}, who="@me:x", via="文字").text
+    assert [json.loads(x)["decision"] for x in (settings.STATE_DIR / "audit.jsonl").read_text().splitlines()[-2:]] == ["refused"] * 2
+
+
+def test_commands_do_not_see_secrets(monkeypatch):
+    monkeypatch.setenv("GATEWAY_TOKEN", "s3cret")
+    assert "s3cret" not in common.run(["env"])[1] and "PATH=" in common.run(["env"])[1]
+
+
+def test_linux_tools():
+    code = ("import tools, tools.linux as l, re, pathlib\n"
+            "assert set(tools.REGISTRY) == {'run_shell', 'system_status', 'service_status', 'service_logs', 'restart_service'}\n"
+            "sh = {'command': 'touch x'}\n"
+            "assert tools.text_only('run_shell', sh) and tools.needs_confirmation('run_shell', sh)\n"
+            "assert not tools.needs_confirmation('run_shell', {'command': 'df -h'})\n"
+            "assert tools.needs_confirmation('restart_service', {'name': 'speech'}) and not tools.text_only('restart_service', {'name': 'speech'})\n"
+            "assert '不能重启' in l.restart_service('postgres').text\n"
+            "op = pathlib.Path('deploy/ubuntu/op').read_text()\n"
+            "assert tuple(re.search(r'SERVICES=\" (.*) \"', op)[1].split()) == l.SERVICES\n")
+    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, env={
+        "PATH": os.environ["PATH"], "BOT_PROFILE": "ubuntu", "ALLOWED_USERS": "@me:x", "STATE_DIR": os.environ["STATE_DIR"]})
+    assert r.returncode == 0, r.stderr
+    for op in ("", "status:x", "restart:postgres", "restart:speech;id", "restart:../x", "rm", "logs:", "restart:speech\nid", "restart: "):
+        assert subprocess.run(["bash", "deploy/ubuntu/op", op], cwd=ROOT).returncode == 2, op
 
 
 def test_run_timeout_and_stop():
@@ -54,10 +79,13 @@ def test_run_timeout_and_stop():
     code, out = common.run(["sh", "-c", "echo a; sleep 30 & sleep 30"], timeout=1)
     assert code != 0 and out.startswith("a") and "超过 1 秒" in out and time.time() - t < 5
     res = []
-    th = threading.Thread(target=lambda: res.append(common.run(["sh", "-c", "sleep 30"])))
+    def work():
+        tools.scope.set("!a")
+        res.append(common.run(["sh", "-c", "sleep 30"]))
+    th = threading.Thread(target=work)
     th.start()
     time.sleep(0.3)
-    assert tools.stop_running() == 1
+    assert tools.stop_running("!b") == 0 and tools.stop_running("!a") == 1   # 只影响自己的房间
     th.join(5)
     assert "中断" in res[0][1]
 
@@ -101,7 +129,7 @@ def call(cmd):
 
 
 def test_confirm_cancel_history(monkeypatch):
-    r = FakeRoom(monkeypatch, [call("rm a"), {"content": "删好了"}, call("rm b"), {"content": "没有删除"}, {"content": "嗯"}])
+    r = FakeRoom(monkeypatch, [call("rm a"), {"content": "删好了"}, call("rm b"), {"content": "嗯"}])
 
     async def run():
         await r.say("删掉 a")
@@ -115,13 +143,44 @@ def test_confirm_cancel_history(monkeypatch):
         assert r.ran == ["rm a"]
         await r.say("你好")
         await r.say("在吗", sender="@other:x")           # 不是允许的账号
-        assert r.ran == ["rm a"] and len(r.requests) == 5
+        assert r.ran == ["rm a"] and len(r.requests) == 4
     asyncio.run(run())
+    log = [json.loads(x) for x in (settings.STATE_DIR / "audit.jsonl").read_text().splitlines()[-2:]]
+    assert [(x["who"], x["decision"], x["action"]) for x in log] == [
+        ("@me:x", "confirmed", "在终端执行：rm a"), ("@me:x", "cancelled", "在终端执行：rm b")]
     # 历史里保留“调用工具 → 回答”，不含确认提示和「确认 / 取消」
     h = r.requests[2][1:]
     assert [m["role"] for m in h] == ["user", "assistant", "tool", "assistant", "user"]
     assert json.loads(h[1]["tool_calls"][0]["function"]["arguments"]) == {"command": "rm a"}
-    assert not any("确认" in str(m["content"]) for m in r.requests[4][1:])
+    last = r.requests[3][1:]
+    assert not any("需要确认" in str(m["content"]) for m in last)
+    assert any(m["role"] == "tool" and "用户取消了" in m["content"] for m in last)   # 模型知道 rm b 已取消
+
+
+def test_explicit_command(monkeypatch):
+    """用户写明了命令：按原样执行，不经过模型。"""
+    r = FakeRoom(monkeypatch, [{"content": "好"}])
+
+    async def run():
+        await r.say("在终端执行：sleep 60 && echo done")
+        assert r.last.startswith("⚠️ 需要确认：在终端执行：sleep 60 && echo done") and not r.requests
+        await r.say("确认")
+    asyncio.run(run())
+    assert r.ran == ["sleep 60 && echo done"] and len(r.requests) == 1
+
+
+@pytest.mark.parametrize("text,cmd", [
+    ("运行 date", "date"), ("在终端执行：echo 你好", "echo 你好"), ("请执行命令 `ls -la`", "ls -la"), ("执行:df -h", "df -h"),
+    ("运行 git pull 一下", None), ("不要执行：rm x", None), ("昨天运行 date 了吗", None), ("看看磁盘", None),
+])
+def test_explicit_command_parsing(text, cmd):
+    assert op.explicit_command([{"role": "user", "content": text}]) == cmd
+
+
+def test_verbal_confirmation_is_nudged(monkeypatch):
+    r = FakeRoom(monkeypatch, [{"content": "请确认是否继续执行重启操作"}, call("rm a")])
+    asyncio.run(r.say("重启一下"))
+    assert r.last.startswith("⚠️ 需要确认：在终端执行：rm a")
 
 
 def test_mention_rules(monkeypatch):
@@ -130,3 +189,17 @@ def test_mention_rules(monkeypatch):
     assert bot.is_dm("!dm") and not bot.is_dm("!g")
     assert bot.is_bot("@qwen:x") and not bot.is_bot(ME)
     assert bot.is_mentioned("问问 mac mini", {}) and not bot.is_mentioned("你好", {})
+
+
+def test_messages_queue_while_busy(monkeypatch):
+    r = FakeRoom(monkeypatch, [call("ls"), {"content": "一"}, {"content": "二"}])
+    monkeypatch.setattr(tools.REGISTRY["run_shell"], "fn", lambda command: time.sleep(0.3) or tools.ToolResult("ok"))
+
+    async def run():
+        first = asyncio.create_task(r.say("列出文件"))
+        await asyncio.sleep(0.1)
+        await r.say("你好")
+        assert "接着处理" in r.last
+        await first
+        assert r.last == "二" and not op.busy
+    asyncio.run(run())

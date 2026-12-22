@@ -4,6 +4,7 @@
   - 只有用户能让 bot 做事（在 bot 层检查）；
   - 每个工具有风险等级：safe 直接执行；confirm 要用户明确回复“确认”；deny 即使确认也不执行。
     确认由程序判断（文字：用户下一条消息；语音：用户最后一句话），模型不能替用户确认；
+  - high 只接受文字确认，不接受语音（语音识别可能听错）；
   - run_shell 按 policy/shell.py 判断每条命令；
   - 配置 confirm: always 时所有工具都要确认，never 时都不用（不建议）。deny 不受影响。
 """
@@ -12,16 +13,19 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import threading
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable
 
 from core.settings import CONFIRM_MODE, WORK_DIR
-from policy import shell as shell_policy
+from policy import audit, shell as shell_policy
 
 SAFE, CONFIRM, DENY = shell_policy.SAFE, shell_policy.CONFIRM, shell_policy.DENY
+HIGH = "high"
 SHELL = os.environ.get("SHELL_PATH") or ("/bin/zsh" if os.path.exists("/bin/zsh") else "/bin/bash")
 MAX_OUTPUT = int(os.environ.get("MAX_TOOL_OUTPUT", "6000"))
 
@@ -36,7 +40,7 @@ class ToolResult:
 class Tool:
     spec: dict                                     # OpenAI function calling 格式
     fn: Callable[..., ToolResult]
-    risk: str | Callable[[dict], str]              # safe / confirm，或按参数判断的函数（还可以返回 deny）
+    risk: str | Callable[[dict], str]              # safe / confirm / high，或按参数判断的函数（还可以返回 deny）
     describe: Callable[[dict], str] | None = None  # 给用户看的操作说明
 
 
@@ -87,6 +91,11 @@ def needs_confirmation(name: str, args: dict) -> bool:
     return CONFIRM_MODE == "always" or risk != SAFE
 
 
+def text_only(name: str, args: dict) -> bool:
+    """只能用文字确认的操作。"""
+    return risk_of(name, args) == HIGH
+
+
 def describe_action(name: str, args: dict) -> str:
     """给用户看的操作说明（确认提示用）。"""
     t = REGISTRY.get(name)
@@ -97,8 +106,15 @@ def describe_action(name: str, args: dict) -> str:
 
 # ── 执行 ─────────────────────────────────────────────────────────────
 
-_running: set[subprocess.Popen] = set()
+scope: ContextVar[str] = ContextVar("scope", default="")  # 哪个房间 / 哪通电话在执行（asyncio.to_thread 会带到线程里）
+_running: dict[subprocess.Popen, str] = {}
 _lock = threading.Lock()
+_SECRET_ENV = re.compile(r"PASSWORD|TOKEN|SECRET|KEY", re.I)
+
+
+def _clean_env() -> dict:
+    """执行命令时不带 bot 自己的密码和令牌。"""
+    return {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k)}
 
 
 def clip(s: str) -> str:
@@ -115,15 +131,15 @@ def _kill(p: subprocess.Popen) -> None:
         pass
 
 
-def run(argv: list[str], timeout: int = 60, cwd: str | None = None, env: dict | None = None) -> tuple[int, str]:
+def run(argv: list[str], timeout: int = 60, cwd: str | None = None) -> tuple[int, str]:
     """执行命令，返回 (退出码, 输出)。放在独立的进程组里，超时或中断时连同子进程一起结束。"""
     try:
         p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, errors="replace", cwd=cwd or WORK_DIR, env=env, start_new_session=True)
+                             text=True, errors="replace", cwd=cwd or WORK_DIR, env=_clean_env(), start_new_session=True)
     except FileNotFoundError as e:
         return -1, f"命令或目录不存在：{e}"
     with _lock:
-        _running.add(p)
+        _running[p] = scope.get()
     try:
         out, err = p.communicate(timeout=timeout)
         note = "" if p.returncode != -signal.SIGKILL else "\n（命令被中断）"
@@ -133,29 +149,36 @@ def run(argv: list[str], timeout: int = 60, cwd: str | None = None, env: dict | 
         note = f"\n（超过 {timeout} 秒，已结束）"
     finally:
         with _lock:
-            _running.discard(p)
+            _running.pop(p, None)
     return p.returncode, out + (f"\n[stderr]\n{err}" if err.strip() else "") + note
 
 
-def stop_running() -> int:
-    """中断正在执行的命令，返回中断了几个。"""
+def stop_running(where: str) -> int:
+    """中断某个房间（或通话）正在执行的命令，返回中断了几个。"""
     with _lock:
-        procs = list(_running)
+        procs = [p for p, s in _running.items() if s == where]
     for p in procs:
         _kill(p)
     return len(procs)
 
 
-def execute(name: str, args: dict) -> ToolResult:
-    """同步执行工具（调用方放到线程里跑）。"""
+def execute(name: str, args: dict, *, who: str, via: str, approved: bool = False) -> ToolResult:
+    """同步执行工具（调用方放到线程里跑），并写审计日志。需要确认而没有 approved 的不会执行。"""
+    action = describe_action(name, args)
     if reason := denied_reason(name, args):
+        audit.record(who, via, action, "refused")
         return ToolResult(reason)
     t = REGISTRY.get(name)
     if t is None:
         return ToolResult(f"未知工具 {name}")
+    if needs_confirmation(name, args) and not approved:
+        audit.record(who, via, action, "refused", "没有得到确认")
+        return ToolResult("没有执行：这个操作需要用户确认。")
     try:
-        return t.fn(**args)
+        r = t.fn(**args)
     except TypeError as e:
-        return ToolResult(f"参数错误：{e}")
+        r = ToolResult(f"参数错误：{e}")
     except Exception as e:  # 工具出错不能让 bot 崩溃
-        return ToolResult(f"执行出错：{e}")
+        r = ToolResult(f"执行出错：{e}")
+    audit.record(who, via, action, "confirmed" if approved else "auto", r.text)
+    return r

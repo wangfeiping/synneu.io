@@ -35,6 +35,7 @@
 | `@qwen:synneu.io` | 文字 AI（本地千问） | [`bot/`](./bot/README.md)，模型 `chat-default` |
 | `@claude:synneu.io` | 文字 AI（Claude） | [`bot/`](./bot/README.md)，模型 `claude`（需要 API key，默认不启动） |
 | `@voice:synneu.io` | 语音 AI | `voice-agent/`，在 LiveKit 房间里的身份也是 `@voice:synneu.io` |
+| `@ubuntu:synneu.io` | 操作这台服务器的 AI（文字） | [`bot/`](./bot/deploy/ubuntu.md)，systemd 服务，专用低权限用户 |
 | `@mac:synneu.io` | 操作 Mac mini 的 AI（文字 + 语音） | [`bot/`](./bot/deploy/macos.md)，在 Mac 上原生运行 |
 
 - **私聊**：AI 对每条消息都回复。**群聊**：只有被提到（`@qwen`、`千问`）时才回复。AI 之间不会互相触发，除非被明确提到。
@@ -198,7 +199,7 @@ servers/
 ├── speech/                 # 本地 STT/TTS（OpenAI 兼容）
 ├── voice-agent/            # 语音 AI（LiveKit Agents）
 ├── duplex-ai/              # 真全双工：omni（模型服务 Dockerfile + 补丁）、agent（LiveKit 桥接）
-├── bot/                    # AI 成员：qwen / claude（容器）、mac（Mac mini 原生运行）
+├── bot/                    # AI 成员：qwen / claude（容器）、ubuntu（本机 systemd）、mac（Mac mini 原生运行）
 ├── model-gateway/          # 统一 AI 网关（鉴权、路由、格式转换、额度、记录）
 ├── livekit/  element/      # 生成的配置（不进 git）
 └── data/                   # 数据库、媒体、模型、bot 状态（不进 git）
