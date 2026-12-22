@@ -7,7 +7,8 @@ cd "$(dirname "$0")/.."
 DIR=$(pwd)
 LA=~/Library/LaunchAgents
 LOGS=~/Library/Logs/synneu
-SERVICES=(io.synneu.macbot.display io.synneu.macbot.text io.synneu.macbot.voice)
+SERVICES=(io.synneu.macbot.display io.synneu.macbot.text io.synneu.macbot.voice io.synneu.zeroclaw io.synneu.claude-cli)
+ZC_BIN=${ZEROCLAW_BIN:-$HOME/.local/bin/zeroclaw}
 
 if [[ ${1:-} == uninstall ]]; then
   for s in "${SERVICES[@]}"; do
@@ -38,8 +39,9 @@ code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${G
 [[ $code == 200 ]] && echo "  ✔ 模型网关" || echo "  ✘ 模型网关返回 $code（检查 GATEWAY_URL / GATEWAY_TOKEN）"
 
 mkdir -p "$LA" "$LOGS"
-write_plist() { # label args...
+write_plist() { # label args...（工作目录默认是 mac_bot，可用 WD=... 覆盖）
   local label=$1; shift
+  local wd=${WD:-$DIR}
   local args=""; for a in "$@"; do args+="<string>$a</string>"; done
   cat > "$LA/$label.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -47,23 +49,55 @@ write_plist() { # label args...
 <plist version="1.0"><dict>
   <key>Label</key><string>$label</string>
   <key>ProgramArguments</key><array>$args</array>
-  <key>WorkingDirectory</key><string>$DIR</string>
+  <key>WorkingDirectory</key><string>$wd</string>
   <key>EnvironmentVariables</key><dict>
-    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>PYTHONUNBUFFERED</key><string>1</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
+  <key>ExitTimeOut</key><integer>30</integer>
   <key>StandardOutPath</key><string>$LOGS/$label.log</string>
   <key>StandardErrorPath</key><string>$LOGS/$label.log</string>
 </dict></plist>
 PLIST
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   # bootout 是异步的：等旧进程完全退出再注册，否则 bootstrap 报 “5: Input/output error”
-  for _ in $(seq 30); do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 0.5; done
+  for _ in $(seq 80); do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 0.5; done
   launchctl bootstrap "gui/$(id -u)" "$LA/$label.plist"
 }
+if [[ ${BRAIN:-local} == zeroclaw ]]; then
+  # ZeroClaw 守护进程：网关只监听 127.0.0.1:42617，文字和语音两个服务通过 ws://…/acp 共用它（见 zc_bridge.py）
+  [[ -x $ZC_BIN ]] || { echo "✘ 没有找到 $ZC_BIN（见 README“ZeroClaw”安装步骤）"; exit 1; }
+  echo "▶ 启动 ZeroClaw 守护进程"
+  : > "$LOGS/io.synneu.zeroclaw.log"
+  WD=$HOME write_plist io.synneu.zeroclaw "$ZC_BIN" daemon
+  for _ in $(seq 30); do curl -fsS -m 2 http://127.0.0.1:42617/health >/dev/null 2>&1 && break; sleep 1; done
+  if [[ -z ${ZEROCLAW_TOKEN:-} ]]; then
+    # 首次运行：用守护进程打印的一次性配对码换取令牌，直接写进 .env（令牌不显示在屏幕上）
+    code=$(grep -o 'X-Pairing-Code: [A-Za-z0-9_-]*' "$LOGS/io.synneu.zeroclaw.log" | head -1 | cut -d' ' -f2)
+    tok=$(curl -s -m 10 -X POST http://127.0.0.1:42617/pair -H "X-Pairing-Code: $code" \
+          | .venv/bin/python -c 'import sys,json; print(json.load(sys.stdin).get("token", ""))' 2>/dev/null || true)
+    [[ -n $tok ]] || { echo "✘ ZeroClaw 配对失败（看 $LOGS/io.synneu.zeroclaw.log）"; exit 1; }
+    sed -i '' '/^ZEROCLAW_TOKEN=/d' .env
+    grep -q '^ZEROCLAW_URL=' .env || echo 'ZEROCLAW_URL=ws://127.0.0.1:42617/acp' >> .env
+    echo "ZEROCLAW_TOKEN=$tok" >> .env
+    echo "  ✔ 已与 ZeroClaw 配对"
+  fi
+else
+  launchctl bootout "gui/$(id -u)/io.synneu.zeroclaw" 2>/dev/null || true
+fi
+if [[ -x $HOME/.local/bin/claude ]] || command -v claude >/dev/null; then
+  # 在 tmux 里运行的 Claude Code：需要确认 / 提问 / 完成时通知到聊天（见 claude_bridge.py）
+  .venv/bin/python claude_hook.py install | sed 's/^/  /'
+fi
+if [[ ${CLAUDE_CLI_AUTOSTART:-0} == 1 ]]; then
+  # 开机后保持一个运行 claude（开启 Remote Control）的 tmux 会话（见 scripts/claude_cli_keeper.sh）
+  write_plist io.synneu.claude-cli /bin/zsh "$DIR/scripts/claude_cli_keeper.sh"
+else
+  launchctl bootout "gui/$(id -u)/io.synneu.claude-cli" 2>/dev/null || true
+fi
 # 显示器：物理显示器优先；没有时创建虚拟显示器，并保证目标显示器是主显示器（见 display.py）
 write_plist io.synneu.macbot.display "$DIR/.venv/bin/python" "$DIR/display.py"
 write_plist io.synneu.macbot.text  "$DIR/.venv/bin/python" "$DIR/matrix_bot.py"

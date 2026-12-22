@@ -69,7 +69,8 @@
    | 权限 | 用于 |
    |---|---|
    | **本地网络（Local Network）** | **必需**：连接 Ubuntu 上的 Matrix / LiveKit / 模型网关。macOS 15+ 不授予时日志里是 `No route to host`（通过 SSH 手动运行不受限制，所以手动测试正常而 launchd 服务连不上）。授予后执行 `launchctl kickstart -k gui/$(id -u)/io.synneu.macbot.text`（voice 同理）重启 |
-   | 自动化（Automation） | AppleScript 控制其他应用、`quit_app`、`list_apps` |
+   | 自动化（Automation）→ 终端 | `run_shell` 在“终端”窗口里执行命令（能看到命令和输出，需要时可以在窗口里输入密码）；未授权时退回后台执行。`.env` 设 `SHOW_TERMINAL=off` 可关闭 |
+   | 自动化（Automation）→ System Events 等 | AppleScript 控制其他应用、`quit_app`、`list_apps`、`system_status` 里的“最前面的应用” |
    | 辅助功能（Accessibility） | System Events 输入文字和按键 |
    | 屏幕录制（Screen Recording） | `screenshot` |
    | 完全磁盘访问（可选） | 读取“文稿”“桌面”等受保护目录 |
@@ -119,3 +120,17 @@
 依次验证：只读命令直接执行 → 写文件要求确认 →「确认」后执行 →「取消」后不执行 → 语音通话派发 mac-ai → 语音提问后它调用终端并用语音回答。
 
 2026-12-22 在 Ubuntu 上模拟运行（macOS 专属工具返回“仅支持 macOS”），以上测试全部通过；在真实 Mac 上的打开应用、AppleScript、截图功能还没有实测。
+
+## 在 tmux 里运行的 Claude Code
+
+mac_bot 可以转发 tmux 里 claude 的提问、确认和每轮的回答，你在聊天里直接回复（不经过模型，直接送进对应的会话）。
+
+- 启动会话：`scripts/claude_session.sh claude-xxx [目录]`（目录默认 `~/claude-work/claude-xxx`；会话名以 `claude` 开头）。
+  在 Mac 上查看：`tmux attach -t claude-xxx`（离开但保持运行：Ctrl-b 再按 d）。
+- 通知发到你最近和 @mac 私聊的房间：
+  - `🔔 claude「claude-xxx」：…`：需要确认或在提问，附带选项。回复数字（如 `1`）选择，`esc` 取消；
+  - `✅ claude「claude-xxx」：…`：claude 完成了一轮，附带它的回答。
+- 给 claude 发话：`claude-xxx：要说的话`；只有一个会话或刚收到过通知时，可以简写为 `claude：要说的话`。
+- 原理：`claude_hook.py` 注册为 Claude Code 的 hooks（`install.sh` 会自动注册；`python claude_hook.py uninstall` 移除），
+  事件写入 `state/claude-events.jsonl`，文字 bot 读取后发到聊天；不在 tmux 里运行的 claude（如 `claude -p`）不会触发通知。
+- Claude Code 用 Mac 上 `~/.claude_token`（`claude setup-token` 生成的长期令牌，由 `~/.zshenv` 读取）登录，仅限本人使用。

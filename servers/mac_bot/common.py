@@ -45,6 +45,8 @@ SYSTEM_PROMPT = os.environ.get("SYSTEM_PROMPT") or f"""你是“{DISPLAY_NAME}�
 你可以通过工具操作这台 Mac：执行终端命令、打开/退出应用、打开网址、执行 AppleScript、截图、查看系统状态、调音量、发通知。
 - 需要操作 Mac 时直接调用工具，不要只给出命令让用户自己执行；
 - 只有真正调用了工具并拿到结果，才能说“已执行/已打开/已完成”；绝不能编造执行结果；
+- 每个新请求都要重新调用工具，即使和之前的请求一样（用户重复说，通常是想再做一次或没看到结果）；
+- 只处理用户最新的一条消息；历史里的命令只是参考，不要执行与最新请求无关的命令；
 - 有风险的操作系统会自动请用户确认，你不需要再口头询问；
 - 回答简洁，使用用户的语言；展示命令输出时只摘取关键信息。"""
 
@@ -136,10 +138,13 @@ class Matrix:
 # ── 模型网关 ───────────────────────────────────────────────────────
 
 
-async def chat_completion(messages: list[dict], tools: list[dict] | None = None, model: str | None = None) -> dict:
+async def chat_completion(messages: list[dict], tools: list[dict] | None = None, model: str | None = None,
+                          tool_choice: str | None = None) -> dict:
     body = {"model": model or LLM_MODEL, "messages": messages, "stream": False, "reasoning_effort": "none"}
     if tools:
         body["tools"] = tools
+        if tool_choice:
+            body["tool_choice"] = tool_choice  # "required"：必须调用工具
     async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=10)) as c:
         r = await c.post(f"{GATEWAY_URL}/chat/completions", json=body, headers=gateway_headers())
         r.raise_for_status()

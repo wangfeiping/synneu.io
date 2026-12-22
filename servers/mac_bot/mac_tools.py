@@ -18,6 +18,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -27,6 +28,9 @@ CONFIRM_MODE = os.environ.get("CONFIRM_MODE", "risky")  # risky | always | never
 WORK_DIR = os.path.expanduser(os.environ.get("WORK_DIR", "~"))
 SHELL = os.environ.get("SHELL_PATH") or ("/bin/zsh" if os.path.exists("/bin/zsh") else "/bin/bash")
 MAX_OUTPUT = int(os.environ.get("MAX_TOOL_OUTPUT", "6000"))
+# 终端命令在“终端”App 的窗口里执行（能看到命令和输出，需要时可以在窗口里输入密码等）；
+# off：在后台执行（看不到）。需要“自动化 → 终端”权限，没有权限时自动退回后台执行
+SHOW_TERMINAL = os.environ.get("SHOW_TERMINAL", "on").strip().lower() not in ("off", "0", "false", "no")
 
 
 # ── 工具描述（OpenAI function calling 格式） ───────────────────────────
@@ -304,10 +308,68 @@ def _mac_only() -> ToolResult | None:
     return None if IS_MAC else ToolResult("仅支持 macOS：当前运行环境不是 Mac")
 
 
+def _run_in_terminal(command: str, timeout: int) -> tuple[int, str] | None:
+    """在“终端”App 里执行并等待结束，返回 (退出码, 输出)；无法使用终端（没有权限等）时返回 None。"""
+    work = tempfile.mkdtemp(prefix="synneu-run-")
+    script, out_path, code_path = (os.path.join(work, n) for n in ("run.zsh", "out.log", "exit"))
+    with open(script, "w") as f:
+        f.write(
+            f"cd {shlex.quote(WORK_DIR)}\n"
+            "print -P \"\\n%F{cyan}── mac_bot 执行 %D{%H:%M:%S} ──%f\"\n"
+            f"print -r -- {shlex.quote('$ ' + command)}\n"
+            f"{{\n{command}\n}} 2>&1 | tee {shlex.quote(out_path)}\n"
+            f"print -r -- ${{pipestatus[1]}} > {shlex.quote(code_path)}\n"
+            f"print -P \"%F{{cyan}}── 退出码 $(<{shlex.quote(code_path)}) ──%f\"\n"
+        )
+    line = f"zsh {shlex.quote(script)}".replace("\\", "\\\\").replace('"', '\\"')
+    code, out = _osascript(
+        'tell application "Terminal"\n'
+        '  activate\n'
+        '  if (count of windows) > 0 then\n'
+        '    if not busy of selected tab of front window then\n'
+        f'      do script "{line}" in selected tab of front window\n'
+        '      return "ok"\n'
+        '    end if\n'
+        '  end if\n'
+        f'  do script "{line}"\n'
+        '  return "ok"\n'
+        'end tell',
+        timeout=60,  # 第一次会弹出“自动化”授权框，给用户时间点“允许”；授权 / 拒绝之后都是立即返回
+    )
+    if code != 0 or "ok" not in out:
+        # 没有“自动化 → 终端”权限等：删掉脚本，避免稍后授权时又执行一次，改为后台执行
+        import logging
+        import shutil
+        logging.getLogger("mac_bot.tools").warning("无法在终端 App 中执行，改为后台执行：%s", out.strip()[-300:])
+        shutil.rmtree(work, ignore_errors=True)
+        return None
+    _keep_on_target(delay=0.5)
+    end = time.time() + timeout
+    while time.time() < end and not os.path.exists(code_path):
+        time.sleep(0.3)
+    output = open(out_path, errors="replace").read() if os.path.exists(out_path) else ""
+    if not os.path.exists(code_path):
+        return 124, output + f"\n（{timeout} 秒内没有结束，命令仍在终端窗口里运行；可能在等待输入）"
+    time.sleep(0.2)
+    try:
+        rc = int(open(code_path).read().strip() or 0)
+    except ValueError:
+        rc = 0
+    import shutil
+    threading.Timer(5, shutil.rmtree, args=(work,), kwargs={"ignore_errors": True}).start()  # 等终端里的收尾输出读完文件
+    return rc, output
+
+
 def run_shell(command: str, timeout: int = 60) -> ToolResult:
+    timeout = max(1, min(int(timeout or 60), 600))
     if _is_simple_open(command):
         _ensure_display()
-    code, out = _run([SHELL, "-lc", command], timeout=max(1, min(int(timeout or 60), 600)))
+    elif IS_MAC and SHOW_TERMINAL:
+        _ensure_display()
+        r = _run_in_terminal(command, timeout)
+        if r is not None:
+            return ToolResult(f"退出码 {r[0]}（在终端窗口中执行）\n{_clip(r[1])}")
+    code, out = _run([SHELL, "-lc", command], timeout=timeout)
     if code == 0 and _is_simple_open(command):
         _keep_on_target()
     return ToolResult(f"退出码 {code}\n{_clip(out)}")

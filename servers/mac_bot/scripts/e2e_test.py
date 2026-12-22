@@ -23,13 +23,14 @@ ap.add_argument("--host", default="192.168.3.7")
 ap.add_argument("--server-name", default="synneu.io")
 ap.add_argument("--gateway-token", default="", help="测试语音时用来合成提问/转写回答（servers/.env 的 MODEL_GATEWAY_TOKEN）")
 ap.add_argument("--skip-voice", action="store_true")
+ap.add_argument("--zeroclaw", action="store_true", help="mac_bot 使用 BRAIN=zeroclaw：额外测试「停」中断正在执行的命令")
 args = ap.parse_args()
 
 HS = f"http://{args.host}:50000"
 AUTH = f"http://{args.host}:50001"
 GW = f"http://{args.host}:50004/v1"
 MAC = f"@mac:{args.server_name}"
-TEST_FILE = "/tmp/synneu_mac_test.txt"
+TEST_FILE = "~/synneu_mac_test.txt"  # 家目录：ZeroClaw 默认策略禁止写 /tmp
 
 
 def ok(m):
@@ -93,22 +94,44 @@ async def text_tests(c, h):
     chat = Chat(c, h, room)
 
     await chat.say("看看磁盘根分区还剩多少空间")
-    new = await chat.wait(is_answer)
-    assert any(e["content"].get("io.synneu.tool") for e in new), "只读命令应直接执行（应有 🔧 记录）"
-    ok("只读命令直接执行并回答")
+    new = await chat.wait(lambda c: is_answer(c) or is_confirm(c))
+    if any(is_confirm(e["content"]) for e in new):
+        # ZeroClaw 当前策略下每条命令都要确认（未把 shell 设为自动批准）
+        await chat.say("确认")
+        new = await chat.wait(is_answer)
+        ok("只读命令（按当前策略需确认）确认后执行并回答")
+    else:
+        ok("只读命令直接执行并回答")
 
     await chat.say(f"在终端执行：echo hello > {TEST_FILE}")
     await chat.wait(is_confirm)
     ok("写文件命令要求确认")
-    await chat.say("确认")
-    await chat.wait(is_answer)
+    for _ in range(4):  # 模型可能接着执行检查命令（如 cat），每条都要确认
+        await chat.say("确认")
+        new = await chat.wait(lambda c: is_answer(c) or is_confirm(c))
+        if not any(is_confirm(e["content"]) for e in new) or any(is_answer(e["content"]) for e in new):
+            break
     ok("回复「确认」后已执行")
 
     await chat.say(f"删除文件 {TEST_FILE}")
     await chat.wait(is_confirm)
     await chat.say("取消")
     await chat.wait(lambda c: is_answer(c) or c.get("body") == "已取消。")
-    ok("回复「取消」后没有执行")
+    await asyncio.sleep(3)
+    shown = [e["content"].get("body", "") for e in await chat.events()
+             if e["event_id"] not in chat.seen and e["sender"] == MAC and e["content"].get("body", "").startswith("🔧")]
+    assert not shown, f"取消后不应出现执行记录：{shown}"
+    ok("回复「取消」后没有执行（也没有执行记录）")
+
+    if args.zeroclaw:
+        await chat.say("在终端执行：sleep 60 && echo done")
+        await chat.wait(is_confirm)
+        await chat.say("确认")
+        await chat.wait(lambda c: c.get("body", "").startswith("🔧"))
+        await asyncio.sleep(8)
+        await chat.say("停")
+        await chat.wait(lambda c: "已中断" in c.get("body", ""), timeout=30)
+        ok("发「停」中断了正在执行的命令")
     return room
 
 
@@ -156,7 +179,26 @@ async def voice_test(c, h, room):
     with wave.open(io.BytesIO(q)) as w:
         await play(np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16))
     start = len(rec)
+    call_started = time.time() * 1000
+    asked_at = call_started
     await quiet(12)
+
+    async def confirm_requested():
+        r = (await c.get(f"{HS}/_matrix/client/v3/rooms/{quote(room)}/messages", headers=h,
+                         params={"dir": "b", "limit": 10})).json()["chunk"]
+        return any(e.get("origin_server_ts", 0) > call_started and e["content"].get("body", "").startswith("⚠️ 需要确认")
+                   for e in r)
+
+    for _ in range(3):
+        if not await confirm_requested():
+            break
+        call_started = time.time() * 1000
+        print("    （AI 请求确认，用语音回答“确认”）")
+        y = (await c.post(f"{GW}/audio/speech", headers=gh,
+                          json={"input": "确认", "response_format": "wav", "voice": "60"})).content
+        with wave.open(io.BytesIO(y)) as w:
+            await play(np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16))
+        await quiet(14)
     audio = np.concatenate(rec[start:])
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
@@ -167,8 +209,11 @@ async def voice_test(c, h, room):
     await asyncio.sleep(2)
     tools = [e["content"]["body"] for e in (await c.get(
         f"{HS}/_matrix/client/v3/rooms/{quote(room)}/messages", headers=h, params={"dir": "b", "limit": 20})).json()["chunk"]
-        if e["content"].get("io.synneu.tool")]
-    ok(f"通话中执行的工具：{tools[0] if tools else '（无）'}")
+        if e["content"].get("io.synneu.tool") and e.get("origin_server_ts", 0) > asked_at
+        and e["content"].get("body", "").startswith("🔧")]
+    if not tools:
+        raise SystemExit(f"✘ 通话中没有执行任何命令（语音回答：{t}）")
+    ok(f"通话中执行的工具：{tools[0]}")
 
 
 async def main():

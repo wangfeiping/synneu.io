@@ -27,6 +27,9 @@ from livekit.agents import (
 from livekit.plugins import openai, silero
 
 import mac_tools
+import zc_bridge
+from zc_bridge import STOP_RE, USE_ZEROCLAW, console, permission_action, tool_action
+from zeroclaw_client import Permission, ToolCall, TurnHandlers, ZeroClaw
 from common import (
     DISPLAY_NAME, GATEWAY_TOKEN, GATEWAY_URL, HS, LLM_MODEL, MX_USER, ALLOWED_USERS, SYSTEM_PROMPT, Matrix,
     describe_image_sync,
@@ -38,11 +41,24 @@ TTS_VOICE = os.environ.get("TTS_VOICE", "")
 CONFIRM_WORDS = re.compile(r"(确认|确定|执行吧|可以|好的|没问题|同意|对|是的|yes|ok|go ahead)", re.I)
 DENY_WORDS = re.compile(r"(不|别|取消|算了|停|no|don't|cancel)", re.I)
 
+# 没调用工具却声称在执行 / 已执行（同文字 bot 的检查，语音里也常见“正在为你搜索”）
+CLAIM_RE = re.compile(r"(已|已经|成功|正在|这就|马上|现在)(为您|为你|帮您|帮你)?(在终端|在浏览器|在浏览器中)?"
+                      r"(执行|运行|打开|关闭|退出|删除|创建|写入|修改|设置|发送|截图|完成|搜索|安装|输入|滚动|跳转)")
+# 语音识别会把逐个拼读的字母分开（“C L A U D E”），合并成单词再交给模型
+SPELLED_RE = re.compile(r"(?<![A-Za-z])((?:[A-Za-z][\s,，、.。]+){2,}[A-Za-z])(?![A-Za-z])")
+
+
+def merge_spelled(text: str) -> str:
+    return SPELLED_RE.sub(lambda m: re.sub(r"[^A-Za-z]", "", m.group(1)), text)
+
+
 VOICE_RULES = """
 现在是实时语音通话：回答要口语化、简短，不要使用 Markdown、列表、代码块或表情；
 命令输出只念关键结果（例如“磁盘还剩 120G”），不要逐字念。
 如果工具返回“需要用户确认”，就用一句话复述要做的操作并问用户是否确认；
-用户明确同意后，调用 confirm_pending_action 执行；用户拒绝就调用 cancel_pending_action。"""
+用户明确同意后，调用 confirm_pending_action 执行；用户拒绝就调用 cancel_pending_action。
+语音识别可能出错：英文单词常被识别成发音相近的词（例如 Claude 被识别成 CLOUD），要结合上下文判断用户真正想说的词。
+每次用户提出新的操作都要重新调用工具，不能因为之前做过类似的操作就只口头答应。"""
 
 
 class MacAgent(Agent):
@@ -52,11 +68,20 @@ class MacAgent(Agent):
         self.pending_at = 0.0
         self.last_user_text = ""
         self.last_user_at = 0.0
+        self.tool_called = False  # 本轮（用户说完一句话之后）是否调用过工具
+        self.nudged = False
         super().__init__(instructions=SYSTEM_PROMPT + VOICE_RULES, tools=self._build_tools())
 
     async def on_user_turn_completed(self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage) -> None:
-        self.last_user_text = new_message.text_content or ""
+        text = new_message.text_content or ""
+        merged = merge_spelled(text)
+        if merged != text:
+            log.info("spelled letters merged: %r → %r", text, merged)
+            new_message.content = [merged]
+        self.last_user_text = merged
         self.last_user_at = time.time()
+        self.tool_called = False
+        self.nudged = False
 
     # 工具 ------------------------------------------------------------
 
@@ -77,6 +102,7 @@ class MacAgent(Agent):
         return function_tool(handler, raw_schema=spec)
 
     async def _execute(self, name: str, args: dict) -> str:
+        self.tool_called = True
         if self.poster:
             await self.poster.send(f"🔧 {mac_tools.describe_action(name, args)}", tool=True)
         result = await asyncio.to_thread(mac_tools.execute, name, args, describe_image_sync)
@@ -103,6 +129,172 @@ class MacAgent(Agent):
         """用户拒绝时，取消等待确认的操作。"""
         self.pending = None
         return "已取消。"
+
+
+VOICE_PREFIX = ("（这是实时语音通话，用户的话来自语音识别，可能有错字或同音词，请结合上下文理解；"
+                "回答要口语化、简短，不要用 Markdown、列表、代码块或表情；命令输出只说关键结果。）\n")
+MARKDOWN_RE = re.compile(r"[*`#>|]+|^\s*[-•]\s+", re.M)
+
+
+class _Ask:
+    """ZeroClaw 请求批准：把问题念给用户，等用户下一句话。"""
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+class ZeroClawVoiceAgent(Agent):
+    """BRAIN=zeroclaw：语音识别后的文字交给 ZeroClaw，流式回答直接送去合成。
+
+    - 每通电话一个 ZeroClaw 会话；
+    - ZeroClaw 请求批准时念出操作并结束这一段回答，用户下一句“确认 / 取消”决定，然后接着念后面的结果；
+    - 用户说“停 / 取消”或插话打断正在执行的任务时，发 session/cancel（正在执行的命令连同子进程被结束）。
+    """
+
+    def __init__(self, poster: "TranscriptPoster | None") -> None:
+        super().__init__(instructions="（由 ZeroClaw 处理）")
+        self.poster = poster
+        self.zc = ZeroClaw()
+        self.sid: str | None = None
+        self.task: asyncio.Task | None = None
+        self.queue: asyncio.Queue | None = None
+        self.perm: asyncio.Future | None = None
+        self.user_text = ""
+        self.mode = "new"  # new：新请求；resume：接着念正在进行的任务
+        self.next_text: str | None = None
+        self.filler_said = False  # 任务进行中用户提出的新请求，当前任务结束后接着处理
+
+    async def on_user_turn_completed(self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage) -> None:
+        text = merge_spelled(new_message.text_content or "")
+        self.user_text = text
+        running = self.task is not None and not self.task.done()
+        log.info("user turn: %r (running=%s, waiting_permission=%s)", text, running,
+                 bool(self.perm and not self.perm.done()))
+        if self.perm and not self.perm.done():
+            if DENY_WORDS.search(text) and not re.search(r"不(用|要)?(取消|拒绝)", text):
+                self.perm.set_result(False)
+            elif CONFIRM_WORDS.search(text):
+                self.perm.set_result(True)
+            else:
+                self.perm.set_result(None)  # 没听清是否同意：按放弃处理，避免误执行
+            self.mode = "resume"
+        elif running and STOP_RE.match(text):
+            await self.zc.cancel(self.sid or "")
+            await console.note("⏹ 用户（语音）中断")
+            self.mode = "resume"  # 念出中断后的结果
+        elif running:
+            self.mode = "resume"  # 还在执行：先把当前任务的结果念完，再处理这句新请求
+            self.next_text = text
+        else:
+            self.mode = "new"
+
+    def _start(self, text: str) -> None:
+        log.info("zeroclaw prompt: %r", text)
+        self.filler_said = False
+        q: asyncio.Queue = asyncio.Queue()
+        self.queue = q
+
+        async def on_text(chunk: str) -> None:
+            await q.put(chunk)
+
+        async def on_tool_start(tc: ToolCall) -> None:
+            if tc.kind == "think" or zc_bridge.rejected(tc, denied):
+                return
+            if self.poster:
+                await self.poster.send(f"🔧 {tool_action(tc)}", tool=True)
+            await console.tool_start(tc, "语音")
+
+        tools_done: list[ToolCall] = []
+        denied: set[str] = set()
+
+        async def on_tool_end(tc: ToolCall) -> None:
+            if tc.kind != "think" and not zc_bridge.rejected(tc, denied):
+                tools_done.append(tc)
+                await console.tool_end(tc)
+
+        async def on_permission(p: Permission) -> bool | None:
+            action = permission_action(p)
+            self.perm = asyncio.get_running_loop().create_future()
+            if self.poster:
+                await self.poster.send(f"⚠️ 需要确认：{action}", tool=True)
+            await q.put(_Ask(f"这个操作需要你确认：{action.replace('在终端执行：', '在终端执行 ')}。确认吗？"))
+            try:
+                ok = await asyncio.wait_for(self.perm, 120)
+            except asyncio.TimeoutError:
+                ok = None
+            self.perm = None
+            if ok is not True:
+                denied.add(zc_bridge.permission_command(p))
+            return ok
+
+        async def run() -> None:
+            try:
+                self.sid, r = await self.zc.prompt(self.sid, VOICE_PREFIX + text, TurnHandlers(
+                    on_text=on_text, on_tool_start=on_tool_start, on_tool_end=on_tool_end, on_permission=on_permission))
+                if r.get("stopReason") == "cancelled":
+                    await q.put("好的，已经停下了。")
+            except Exception as e:
+                if tools_done and "invalid semantic completion" in str(e):
+                    log.warning("zeroclaw: empty final answer after %d tool(s)", len(tools_done))
+                    await q.put("好的，已经做完了。")
+                else:
+                    log.exception("zeroclaw turn failed")
+                    await q.put("抱歉，出错了，请再说一次。")
+            finally:
+                await q.put(None)
+
+        self.task = asyncio.create_task(run())
+
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        if self.mode == "new" or self.queue is None:
+            if not self.user_text.strip():
+                return
+            self._start(self.user_text)
+        elif self.task and self.task.done() and self.queue.empty():
+            if not self.next_text:
+                return
+            text, self.next_text = self.next_text, None
+            self._start(text)
+        q = self.queue
+        finished = False
+        try:
+            first = True
+            while True:
+                try:
+                    item = await asyncio.wait_for(q.get(), 2.5 if first else None)
+                except asyncio.TimeoutError:
+                    if not self.filler_said:
+                        self.filler_said = True
+                        yield "好的，稍等。"  # 模型 / 执行命令较慢时先回应一声（每个请求只说一次）
+                    first = False
+                    continue
+                first = False
+                if item is None:
+                    if self.next_text:  # 接着处理任务进行中用户说的新请求
+                        text, self.next_text = self.next_text, None
+                        self._start(text)
+                        q = self.queue
+                        first = True
+                        continue
+                    finished = True
+                    return
+                if isinstance(item, _Ask):
+                    finished = True  # 这段回答到此结束，等用户确认
+                    yield item.text
+                    return
+                text = MARKDOWN_RE.sub("", item)
+                if text:
+                    yield text
+        finally:
+            if not finished and self.task and not self.task.done() and not (self.perm and not self.perm.done()):
+                # 回答被用户插话打断，而任务还在进行：中断它
+                log.info("barge-in during zeroclaw turn → cancel")
+                await self.zc.cancel(self.sid or "")
+                self.mode = "resume"
+
+    async def aclose(self) -> None:
+        if self.sid:
+            await self.zc.close_session(self.sid)
+        await self.zc.close()
 
 
 class TranscriptPoster:
@@ -183,22 +375,44 @@ async def entrypoint(ctx: JobContext) -> None:
             "turn_detection": "vad",
             "endpointing": {"min_delay": float(os.environ.get("ENDPOINT_MIN_DELAY", "0.2")), "max_delay": 2.0},
             "interruption": {"enabled": True, "mode": "vad", "min_duration": 0.4},
+            # ZeroClaw 会执行操作：不能在用户说完之前抢先生成（预生成时 on_user_turn_completed 还没运行，拿不到这句话）
+            **({"preemptive_generation": {"enabled": False}} if USE_ZEROCLAW else {}),
         },
     )
 
-    if poster:
-        @session.on("conversation_item_added")
-        def _on_item(ev: ConversationItemAddedEvent) -> None:
-            item = ev.item
-            role = getattr(item, "role", None)
-            text = (getattr(item, "text_content", None) or "").strip()
-            if role not in ("user", "assistant") or not text:
-                return
+    agent = ZeroClawVoiceAgent(poster) if USE_ZEROCLAW else MacAgent(poster)
+    if USE_ZEROCLAW:
+        ctx.add_shutdown_callback(agent.aclose)
+
+    async def _check_claim(text: str) -> None:
+        # 工具可能在这句话之后才开始执行：稍等再判断
+        await asyncio.sleep(2.0)
+        if agent.tool_called or agent.nudged:
+            return
+        agent.nudged = True
+        log.warning("hallucinated action, nudging: %s", text[:100])
+        session.generate_reply(instructions=(
+            "（系统提示：你刚才说在执行或已经执行操作，但实际上没有调用任何工具，操作没有发生。"
+            "现在立即调用相应的工具完成用户的请求；做不到就如实简短说明。）"))
+
+    @session.on("conversation_item_added")
+    def _on_item(ev: ConversationItemAddedEvent) -> None:
+        item = ev.item
+        role = getattr(item, "role", None)
+        text = (getattr(item, "text_content", None) or "").strip()
+        if role not in ("user", "assistant") or not text:
+            return
+        if role == "assistant" and not USE_ZEROCLAW and CLAIM_RE.search(text):
+            asyncio.create_task(_check_claim(text))
+        if poster:
             who = "🎙 你" if role == "user" else f"🔊 {DISPLAY_NAME}"
             asyncio.create_task(poster.send(f"{who}：{text}"))
 
-    await session.start(agent=MacAgent(poster), room=ctx.room)
-    await session.generate_reply(instructions="用一句话简短地打招呼，说明你可以帮忙操作这台 Mac。")
+    await session.start(agent=agent, room=ctx.room)
+    if USE_ZEROCLAW:
+        await session.say(f"你好，我是{DISPLAY_NAME}，可以帮你操作这台 Mac。")
+    else:
+        await session.generate_reply(instructions="用一句话简短地打招呼，说明你可以帮忙操作这台 Mac。")
 
 
 if __name__ == "__main__":
