@@ -148,7 +148,7 @@ class ZeroClawRunner:
 
 
 class ClaudeCode:
-    """运行官方、未修改的 claude 程序（claude -p），用用户本人在这台机器上的登录。只能供用户本人使用。
+    """运行官方、未修改的 claude 程序（claude -p），使用用户本人在这台机器上的登录。只能供用户本人使用。
 
     需要确认的操作由 claude 通过 --permission-prompt-tool 交给 agents/claude_permission.py，再经本机的 unix socket 问到这里。
     """

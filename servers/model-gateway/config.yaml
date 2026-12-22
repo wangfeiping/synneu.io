@@ -47,5 +47,5 @@ clients:
   duplex-agent: {token: "${GATEWAY_TOKEN_DUPLEX:-}", models: [stt, duplex], priority: realtime}
   ubuntu: {token: "${GATEWAY_TOKEN_UBUNTU:-}", models: [chat-default, voice-chat, vision, stt, tts], agent_host: ubuntu}
   mac: {token: "${MODEL_GATEWAY_TOKEN:-}", models: [chat-default, voice-chat, vision, stt, tts, "qwen3.5:9b", "qwen3.5:35b", "qwen3-vl:32b", sense-voice, kokoro], agent_host: mac}
-  # 用户自己的程序和命令行（scripts/agent.py）。mac.claude 用的是用户本人的 Claude 订阅：只能给用户用，不要加给其他调用方
+  # 你自己的程序和命令行（scripts/agent.py）。mac.claude 用的是用户本人的 Claude 订阅：只能给本人用，不要加给其他调用方
   personal: {token: "${GATEWAY_TOKEN_PERSONAL:-}", models: [chat-default, vision, stt, tts], agents: [mac.zeroclaw, mac.claude, ubuntu.local]}
