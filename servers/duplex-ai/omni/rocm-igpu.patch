@@ -148,10 +148,20 @@ index 08166f6..f501fc0 100644
              }
          }
 diff --git a/tools/server/ws_handler.cpp b/tools/server/ws_handler.cpp
-index a19dc62..8d15bd3 100644
+index a19dc62..ca27cbd 100644
 --- a/tools/server/ws_handler.cpp
 +++ b/tools/server/ws_handler.cpp
-@@ -1918,13 +1918,11 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
+@@ -205,6 +205,9 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit
+     octx->wav_turn_base = 0;
+     octx->round_start_positions.clear();
+     octx->force_listen_used = 0;
++    // synneu patch: per-input force_listen raises force_listen_count during a session;
++    // restore the default opening window (3 chunks) so it does not leak into the next one.
++    octx->force_listen_count = 3;
+ 
+     // Reset all sliding-window / kv_surgery / canvas bookkeeping: on a reused
+     // octx these otherwise leak from the previous session. A video session's
+@@ -1918,13 +1921,11 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
  
              // force_listen: caller forces this step to LISTEN — skip decoding
              // and immediately report a listen delta, then wait for next input.

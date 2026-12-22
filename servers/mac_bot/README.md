@@ -8,6 +8,7 @@
                                       │   ┌──────────────────────────────────┐
                                       └──▶│ matrix_bot.py   文字（@mac）       │
                                           │ voice_agent.py  语音（mac-ai）     │
+                                          │ display.py      显示器（物理优先） │
                                           │   └─ mac_tools.py：终端 / 应用 /     │
                                           │      AppleScript / 截图 / 系统状态   │
                                           └──────────────┬───────────────────┘
@@ -35,7 +36,7 @@
 
 ## 安全
 
-- **只听主人的**：`.env` 里的 `OWNERS` 列出的账号才能下指令；其他人发的消息、打来的电话会被拒绝，非主人发出的邀请也不接受。
+- **只听指定账号的**：`.env` 里的 `ALLOWED_USERS` 列出的账号才能下指令；其他人发的消息、打来的电话会被拒绝，其他账号发出的邀请也不接受。
 - **确认由程序判断，不由 LLM 判断**：
   - 文字：bot 发出“⚠️ 需要确认：…”，你回复「确认」才执行，回复「取消」放弃；发其他内容视为放弃。
   - 语音：AI 复述要做的操作并询问；只有在它提出确认**之后**、你**最新说的一句话**里明确同意（且不含“不/别/取消”），操作才会执行。
@@ -58,8 +59,8 @@
 2. **Mac 上**：把 `servers/mac_bot/` 目录拷贝到 Mac（或 clone 整个仓库），然后：
    ```bash
    cd servers/mac_bot
-   cp .env.example .env    # 填写 MATRIX_PASSWORD、GATEWAY_TOKEN、LIVEKIT_API_SECRET、OWNERS
-   ./scripts/install.sh    # 安装 uv/Python 3.12/依赖，注册两个 launchd 服务并启动
+   cp .env.example .env    # 填写 MATRIX_PASSWORD、GATEWAY_TOKEN、LIVEKIT_API_SECRET、ALLOWED_USERS
+   ./scripts/install.sh    # 安装 uv/Python 3.12/依赖，注册三个 launchd 服务（display/text/voice）并启动
    tail -f ~/Library/Logs/synneu/*.log
    ```
    卸载：`./scripts/install.sh uninstall`。
@@ -73,6 +74,23 @@
    | 屏幕录制（Screen Recording） | `screenshot` |
    | 完全磁盘访问（可选） | 读取“文稿”“桌面”等受保护目录 |
 
+## 显示器（物理优先，没有时用虚拟显示器）
+
+`display.py` 作为 launchd 服务 `io.synneu.macbot.display` 常驻，每 2 秒检查一次：
+
+| 情况 | 处理 |
+|---|---|
+| 接了物理显示器 | 以物理显示器为目标，并保证它是**主显示器**（菜单栏所在、新窗口默认打开的屏幕）；如果之前创建过虚拟显示器则释放 |
+| 物理显示器休眠（节能，仍然连着） | 不切换；`open_app` / `open_url` / `run_applescript` / `screenshot` 前先唤醒它，让你看到操作、截图不是黑的 |
+| 没有物理显示器（拔线、关电源、切换输入，持续 6 秒以上） | 创建一个 1920×1080 的虚拟显示器作为主显示器，应用照常打开、截图照常可用；可以用 macOS“屏幕共享”远程看它 |
+| 同时有物理和其他虚拟显示器（如屏幕共享） | 仍以物理显示器为主显示器；`open_app` / `open_url` 打开后把跑到其他屏幕上的窗口挪回目标显示器（需要“辅助功能”权限） |
+
+- 区分方法：物理显示器有 EDID（厂商号非 0）并报告实际尺寸；虚拟显示器尺寸为 0。
+- `screenshot` 只截主显示器；`system_status` 会列出显示器及目标。
+- 查看：`.venv/bin/python display.py status`；日志 `~/Library/Logs/synneu/io.synneu.macbot.display.log`。
+- 不想要虚拟显示器：`.env` 里设 `VIRTUAL_DISPLAY=off`；分辨率用 `VIRTUAL_DISPLAY_SIZE=2560x1440` 修改。
+- 虚拟显示器用 CoreGraphics 的 `CGVirtualDisplay`（DeskPad、BetterDisplay 同款机制），服务停止即消失。
+
 ## 使用
 
 - App →“新聊天”→ **Mac mini**：文字指令。
@@ -85,7 +103,7 @@
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `OWNERS` | — | **必填**，允许下指令的账号 |
+| `ALLOWED_USERS` | — | **必填**，允许下指令的账号 |
 | `LLM_MODEL` | qwen3.5:9b | 换 `qwen3.5:35b` 工具调用更可靠，但更慢 |
 | `VISION_MODEL` | qwen3-vl:32b | 截图描述；留空则只发截图 |
 | `CONFIRM_MODE` | risky | risky / always / never |
@@ -95,7 +113,7 @@
 
 ```bash
 # 在 Mac 上（或任何能访问服务器的机器）：
-.venv/bin/python scripts/e2e_test.py --user <主人用户名> --password <密码> --gateway-token <MODEL_GATEWAY_TOKEN>
+.venv/bin/python scripts/e2e_test.py --user <用户用户名> --password <密码> --gateway-token <MODEL_GATEWAY_TOKEN>
 ```
 
 依次验证：只读命令直接执行 → 写文件要求确认 →「确认」后执行 →「取消」后不执行 → 语音通话派发 mac-ai → 语音提问后它调用终端并用语音回答。

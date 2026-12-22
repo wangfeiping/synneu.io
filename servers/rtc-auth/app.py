@@ -68,6 +68,7 @@ class TokenResponse(BaseModel):
     room: str
     identity: str
     agent: str | None = None
+    mode: str = "standard"  # 实际使用的模式（和带工具的 AI 通话时会从 duplex 改为 standard）
 
 
 async def _mx_get(path: str, token: str) -> httpx.Response:
@@ -133,6 +134,10 @@ async def voice_token(req: TokenRequest, authorization: str = Header(""), host: 
                 if membership.get(mx_user) in ("join", "invite"):
                     agent_name = name
                     break
+            if duplex and agent_name != DEFAULT_AGENT:
+                # 真全双工模型不能调用工具：和 @mac 这类能操作设备的 AI 通话时改用标准语音，由它自己的语音 AI 接听
+                log.info("duplex → standard: room has tool agent %s", agent_name)
+                duplex = False
         agent_user = DUPLEX_MATRIX_USER if duplex else VOICE_AGENTS.get(agent_name, "")
         if req.agent and agent_user and membership.get(agent_user) not in ("join", "invite"):
             # 用发起人的身份把语音 AI 邀请进 Matrix 房间，它才能把通话记录发回来
@@ -173,7 +178,8 @@ async def voice_token(req: TokenRequest, authorization: str = Header(""), host: 
             api.RoomConfiguration(agents=[api.RoomAgentDispatch(agent_name=agent_name, metadata=meta)])
         )
 
-    log.info("token: %s → %s (room_id=%s, mode=%s, agent=%s)", user_id, room, req.room_id, req.mode,
+    mode = "duplex" if duplex else "standard"
+    log.info("token: %s → %s (room_id=%s, mode=%s, agent=%s)", user_id, room, req.room_id, mode,
              agent_name if req.agent else None)
     return TokenResponse(url=_livekit_url(host), token=token.to_jwt(), room=room, identity=user_id,
-                         agent=agent_name if req.agent else None)
+                         agent=agent_name if req.agent else None, mode=mode)

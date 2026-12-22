@@ -3,7 +3,7 @@
   python matrix_bot.py
 
 规则：
-  - 只执行 OWNERS 的指令；私聊里每条都回复，群聊里被提到（@mac / 显示名）才回复；
+  - 只执行 ALLOWED_USERS 的指令；私聊里每条都回复，群聊里被提到（@mac / 显示名）才回复；
   - 需要确认的操作：bot 发出“⚠️ 需要确认”，你回复「确认」才执行，回复「取消」放弃；
     发其他内容视为放弃并按新消息处理。确认由程序判断，LLM 不能替你确认；
   - 工具执行过程以 m.notice 发到房间（🔧 …），截图以图片发到房间。
@@ -23,7 +23,7 @@ import httpx
 
 import mac_tools
 from common import (
-    DISPLAY_NAME, LOCALPART, MX_USER, OTHER_BOTS, OWNERS, STATE_DIR, SYSTEM_PROMPT,
+    DISPLAY_NAME, LOCALPART, MX_USER, OTHER_BOTS, ALLOWED_USERS, STATE_DIR, SYSTEM_PROMPT,
     Matrix, chat_completion, describe_image_sync,
 )
 
@@ -172,7 +172,7 @@ async def history(room_id: str) -> list[dict]:
             continue
         if sender == MX_USER:
             msgs.append({"role": "assistant", "content": body})
-        elif sender in OWNERS or not OWNERS:
+        elif sender in ALLOWED_USERS or not ALLOWED_USERS:
             msgs.append({"role": "user", "content": body if is_dm(room_id) else f"[{sender}] {body}"})
     return msgs
 
@@ -190,10 +190,10 @@ async def handle(room_id: str, ev: dict) -> None:
         return
     if not (is_dm(room_id) or mentioned(body, content)):
         return
-    if OWNERS and sender not in OWNERS:
+    if ALLOWED_USERS and sender not in ALLOWED_USERS:
         if time.time() - warned.get(room_id, 0) > 3600:
             warned[room_id] = time.time()
-            await mx.send_text(room_id, "抱歉，我只接受主人的指令。", notice=True)
+            await mx.send_text(room_id, "抱歉，我只接受指定账号的指令。", notice=True)
         return
     if room_id in busy:
         await mx.send_text(room_id, "上一个任务还在进行，请稍等。", notice=True)
@@ -230,8 +230,8 @@ async def refresh_members(room_id: str) -> None:
 
 
 async def main() -> None:
-    if not OWNERS:
-        log.warning("OWNERS 为空：任何人都能让 mac_bot 操作这台 Mac！请在 .env 里设置 OWNERS")
+    if not ALLOWED_USERS:
+        log.warning("ALLOWED_USERS 为空：任何人都能让 mac_bot 操作这台 Mac！请在 .env 里设置 ALLOWED_USERS")
     delay = 5.0
     while True:
         try:
@@ -241,7 +241,7 @@ async def main() -> None:
             log.warning("login failed (%s), retry in %.0fs", e, delay)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 120)
-    log.info("logged in as %s, owners=%s, tools=%d, mac=%s", MX_USER, OWNERS, len(mac_tools.TOOL_SPECS), mac_tools.IS_MAC)
+    log.info("logged in as %s, allowed_users=%s, tools=%d, mac=%s", MX_USER, ALLOWED_USERS, len(mac_tools.TOOL_SPECS), mac_tools.IS_MAC)
     try:
         await mx.put(f"/_matrix/client/v3/profile/{quote(MX_USER)}/displayname", {"displayname": DISPLAY_NAME})
     except httpx.HTTPError:
@@ -261,7 +261,7 @@ async def main() -> None:
         for room_id, inv in rooms.get("invite", {}).items():
             inviter = next((e["sender"] for e in inv.get("invite_state", {}).get("events", [])
                             if e.get("type") == "m.room.member" and e.get("state_key") == MX_USER), "")
-            if OWNERS and inviter and inviter not in OWNERS:
+            if ALLOWED_USERS and inviter and inviter not in ALLOWED_USERS:
                 log.info("ignore invite to %s from %s", room_id, inviter)
                 continue
             try:

@@ -28,7 +28,7 @@ from livekit.plugins import openai, silero
 
 import mac_tools
 from common import (
-    DISPLAY_NAME, GATEWAY_TOKEN, GATEWAY_URL, HS, LLM_MODEL, MX_USER, OWNERS, SYSTEM_PROMPT, Matrix,
+    DISPLAY_NAME, GATEWAY_TOKEN, GATEWAY_URL, HS, LLM_MODEL, MX_USER, ALLOWED_USERS, SYSTEM_PROMPT, Matrix,
     describe_image_sync,
 )
 
@@ -152,13 +152,13 @@ async def entrypoint(ctx: JobContext) -> None:
     caller, matrix_room = meta.get("user_id"), meta.get("matrix_room_id")
     log.info("job room=%s matrix_room=%s caller=%s", ctx.room.name, matrix_room, caller)
 
-    if OWNERS and caller not in OWNERS:
-        # 只为主人操作 Mac：其他人打来时只说明一句就挂断
-        log.warning("caller %s is not an owner, leaving", caller)
+    if ALLOWED_USERS and caller not in ALLOWED_USERS:
+        # 只为指定账号操作 Mac：其他人打来时只说明一句就挂断
+        log.warning("caller %s is not allowed, leaving", caller)
         session = AgentSession(tts=openai.TTS(base_url=GATEWAY_URL, api_key=GATEWAY_TOKEN, model="kokoro",
                                               voice=TTS_VOICE or "default", response_format="pcm"))
         await session.start(agent=Agent(instructions="只说一句话然后结束"), room=ctx.room)
-        await session.say("抱歉，我只接受主人的语音指令。", allow_interruptions=False)
+        await session.say("抱歉，我只接受指定账号的语音指令。", allow_interruptions=False)
         await asyncio.sleep(1)
         ctx.shutdown()
         return
@@ -202,6 +202,6 @@ async def entrypoint(ctx: JobContext) -> None:
 
 
 if __name__ == "__main__":
-    if not OWNERS:
-        log.warning("OWNERS 为空：任何人都能通过语音让 mac_bot 操作这台 Mac！")
+    if not ALLOWED_USERS:
+        log.warning("ALLOWED_USERS 为空：任何人都能通过语音让 mac_bot 操作这台 Mac！")
     cli.run_app(server)

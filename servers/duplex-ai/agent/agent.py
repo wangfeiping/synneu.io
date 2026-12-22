@@ -205,6 +205,7 @@ class DuplexCall:
         self.barge = False
         self.play_gen = 0  # 打断时 +1，播放循环看到变化就丢掉手里正在播的那段
         self.stats = {"chunks": 0, "speak": 0, "started": time.time()}
+        self.levels: list[float] = []  # 每段输入的音量（RMS），每 10 段汇总打印一次，排查麦克风音量过低
 
     # LiveKit ----------------------------------------------------------
     def _token(self) -> str:
@@ -316,6 +317,13 @@ class DuplexCall:
                 asyncio.create_task(self._user_said(seg))
             while len(buf) >= CHUNK:
                 chunk, buf = buf[:CHUNK], buf[CHUNK:]
+                self.levels.append(float(np.sqrt(np.mean(chunk * chunk))))
+                if len(self.levels) >= 10:
+                    lv = np.array(self.levels)
+                    log.info("input level chunks %d-%d: rms mean %.4f max %.4f (peak %.3f)",
+                             self.stats["chunks"] - 8, self.stats["chunks"] + 1, lv.mean(), lv.max(),
+                             float(np.abs(chunk).max()))
+                    self.levels.clear()
                 chunk = chunk + rng.normal(0, NOISE_FLOOR, CHUNK).astype(np.float32)
                 self.stats["chunks"] += 1
                 log.debug("chunk %d sent rms=%.4f", self.stats["chunks"], float(np.sqrt(np.mean(chunk * chunk))))

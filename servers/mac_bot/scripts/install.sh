@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 DIR=$(pwd)
 LA=~/Library/LaunchAgents
 LOGS=~/Library/Logs/synneu
-SERVICES=(io.synneu.macbot.text io.synneu.macbot.voice)
+SERVICES=(io.synneu.macbot.display io.synneu.macbot.text io.synneu.macbot.voice)
 
 if [[ ${1:-} == uninstall ]]; then
   for s in "${SERVICES[@]}"; do
@@ -60,8 +60,12 @@ write_plist() { # label args...
 </dict></plist>
 PLIST
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  # bootout 是异步的：等旧进程完全退出再注册，否则 bootstrap 报 “5: Input/output error”
+  for _ in $(seq 30); do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 0.5; done
   launchctl bootstrap "gui/$(id -u)" "$LA/$label.plist"
 }
+# 显示器：物理显示器优先；没有时创建虚拟显示器，并保证目标显示器是主显示器（见 display.py）
+write_plist io.synneu.macbot.display "$DIR/.venv/bin/python" "$DIR/display.py"
 write_plist io.synneu.macbot.text  "$DIR/.venv/bin/python" "$DIR/matrix_bot.py"
 write_plist io.synneu.macbot.voice "$DIR/.venv/bin/python" "$DIR/voice_agent.py" start
 

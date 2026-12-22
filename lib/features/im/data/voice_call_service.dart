@@ -158,6 +158,11 @@ class VoiceCallService extends ChangeNotifier {
         throw Exception(res.statusCode == 409 || res.statusCode == 503 ? detail : '获取通话令牌失败（${res.statusCode}）：$detail');
       }
       final info = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+      // 服务端可能改用其他模式（例如和 @mac 通话时真全双工不能调用工具，改为标准语音）
+      if (info['mode'] == CallMode.standard.name && _mode != CallMode.standard) {
+        _mode = CallMode.standard;
+        notifyListeners();
+      }
 
       final room = Room(
         roomOptions: const RoomOptions(

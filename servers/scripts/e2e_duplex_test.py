@@ -129,7 +129,7 @@ async def main():
             first = int(np.argmax(frames > 300)) if (frames > 300).any() else -1
             text = (await c.post(f"{args.speech}/audio/transcriptions",
                                  files={"file": ("a.wav", wav_bytes(out, RATE))})).json()["text"]
-            assert text, "没有收到 AI 的语音"
+            assert len(text) >= 6, f"AI 没有正常回答（转写：{text!r}）"
             lat = first * 480 / RATE - (len(pcm) / RATE) if first >= 0 else float("nan")
             ok(f"AI 语音回答（说完后约 {lat:.1f}s 开口）：{text}")
 

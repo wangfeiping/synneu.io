@@ -1,4 +1,4 @@
-"""mac_bot 端到端测试：以主人身份和 @mac 私聊，验证工具调用、确认/取消流程和语音通话。
+"""mac_bot 端到端测试：用允许的账号和 @mac 私聊，验证工具调用、确认/取消流程和语音通话。
 
   python scripts/e2e_test.py --user me --password xxx [--host 192.168.3.7] [--skip-voice]
 
@@ -88,7 +88,7 @@ async def text_tests(c, h):
             break
         await asyncio.sleep(1)
     else:
-        raise SystemExit("✘ @mac 没有加入房间（mac_bot 没运行？OWNERS 里没有你？）")
+        raise SystemExit("✘ @mac 没有加入房间（mac_bot 没运行？ALLOWED_USERS 里没有你？）")
     ok(f"@mac 已加入 {room}")
     chat = Chat(c, h, room)
 

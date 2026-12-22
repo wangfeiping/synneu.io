@@ -31,7 +31,7 @@ load_env()
 HS = os.environ.get("HOMESERVER_URL", "http://192.168.3.7:50000").rstrip("/")
 MX_USER = os.environ.get("MATRIX_USER", "@mac:synneu.io")
 MX_PASSWORD = os.environ.get("MATRIX_PASSWORD", "")
-OWNERS = {u.strip() for u in os.environ.get("OWNERS", "").split(",") if u.strip()}
+ALLOWED_USERS = {u.strip() for u in os.environ.get("ALLOWED_USERS", "").split(",") if u.strip()}
 GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://192.168.3.7:50004/v1").rstrip("/")
 GATEWAY_TOKEN = os.environ.get("GATEWAY_TOKEN", "")
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen3.5:9b")

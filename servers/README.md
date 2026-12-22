@@ -30,7 +30,7 @@
 
 | 账号 | 角色 | 实现 |
 |---|---|---|
-| `@test:synneu.io` | 默认测试账号（服务器管理员），密码见 `.env` 的 `TEST_PASSWORD` | App 登录页“使用测试账号”一键登录；也是 mac_bot 的默认主人 |
+| `@test:synneu.io` | 默认测试账号（服务器管理员），密码见 `.env` 的 `TEST_PASSWORD` | App 登录页“使用测试账号”一键登录；也是 mac_bot 的默认用户 |
 | `@<你>:synneu.io` | 你自己（管理员，可选） | `create-users.sh <用户名>` 创建 |
 | `@qwen:synneu.io` | 文字 AI（本地千问） | `ai-bot/`，BACKEND=openai → Ollama |
 | `@claude:synneu.io` | 文字 AI（Claude） | `ai-bot/`，BACKEND=anthropic（需要 API key，默认不启动） |

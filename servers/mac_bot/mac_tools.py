@@ -1,7 +1,7 @@
 """mac_bot 的工具：操作 Mac 的终端和应用。文字 bot 和语音 agent 共用。
 
 安全模型：
-  - 只有 OWNERS 里的 Matrix 用户能让 mac_bot 做事（在 bot 层检查）；
+  - 只有 ALLOWED_USERS 里的 Matrix 用户能让 mac_bot 做事（在 bot 层检查）；
   - 每个工具有风险等级：safe 直接执行；confirm 需要用户明确回复“确认”后才执行。
     确认由程序判断（文字：用户下一条消息；语音：用户最后一句话），LLM 不能替用户确认；
   - run_shell：只读白名单内、且不含重定向/命令替换等的命令视为 safe，其余都要确认；
@@ -157,7 +157,17 @@ SAFE_SUBCOMMANDS: dict[str, set[str]] = {
 UNSAFE_SHELL_SYNTAX = re.compile(r"[;&<>`]|\$\(|\|\||\n")
 
 
+_OPEN_RE = re.compile(r"^\s*open\s+(-a\s+(\"[^\"]+\"|'[^']+'|\S+)|(https?://|mailto:)\S+)\s*$")
+
+
+def _is_simple_open(command: str) -> bool:
+    """open -a 应用 / open 网址：和 open_app / open_url 工具等价（打开文件、-e 等其他用法不算）。"""
+    return bool(_OPEN_RE.match(command)) and not UNSAFE_SHELL_SYNTAX.search(command)
+
+
 def shell_is_safe(command: str) -> bool:
+    if _is_simple_open(command):
+        return True
     if UNSAFE_SHELL_SYNTAX.search(command):
         return False
     for segment in command.split("|"):
@@ -249,19 +259,67 @@ def _osascript(script: str, timeout: int = 30) -> tuple[int, str]:
     return _run(["osascript", "-e", script], timeout)
 
 
+def _target_bounds() -> tuple[float, float, float, float] | None:
+    """mac_bot 的目标显示器（物理优先，没有时用虚拟显示器，见 display.py）；只有一块屏幕时返回 None。"""
+    try:
+        import display
+        ds, t = display.current()
+        if len(ds) < 2:
+            return None
+        return tuple(t["bounds"]) if t else None
+    except Exception:
+        return None
+
+
+def _ensure_display() -> str:
+    """操作屏幕前：物理显示器休眠就唤醒；确实没有物理显示器则改用虚拟显示器（见 display.py）。"""
+    if not IS_MAC:
+        return ""
+    try:
+        import display
+        return display.ensure_awake()
+    except Exception:
+        return ""
+
+
+def _keep_on_target(delay: float = 1.0) -> None:
+    """有多块屏幕时，把最前面应用的窗口挪到目标显示器上（需要“辅助功能”权限；失败则忽略）。"""
+    b = _target_bounds()
+    if not b:
+        return
+    x, y, w, h = (int(v) for v in b)
+    time.sleep(delay)  # 等应用把窗口画出来
+    _osascript(
+        'tell application "System Events" to tell (first application process whose frontmost is true)\n'
+        '  repeat with win in (windows whose visible is true)\n'
+        '    set {px, py} to position of win\n'
+        f'    if px < {x} or px >= {x + w} or py < {y} or py >= {y + h} then set position of win to {{{x + 60}, {y + 60}}}\n'
+        '  end repeat\n'
+        'end tell',
+        timeout=10,
+    )
+
+
 def _mac_only() -> ToolResult | None:
     return None if IS_MAC else ToolResult("仅支持 macOS：当前运行环境不是 Mac")
 
 
 def run_shell(command: str, timeout: int = 60) -> ToolResult:
+    if _is_simple_open(command):
+        _ensure_display()
     code, out = _run([SHELL, "-lc", command], timeout=max(1, min(int(timeout or 60), 600)))
+    if code == 0 and _is_simple_open(command):
+        _keep_on_target()
     return ToolResult(f"退出码 {code}\n{_clip(out)}")
 
 
 def open_app(name: str) -> ToolResult:
     if r := _mac_only():
         return r
+    _ensure_display()
     code, out = _run(["open", "-a", name])
+    if code == 0:
+        _keep_on_target()
     return ToolResult("已打开 " + name if code == 0 else f"打开失败：{_clip(out)}")
 
 
@@ -275,7 +333,10 @@ def open_url(url: str) -> ToolResult:
         return r
     if not re.match(r"^(https?|mailto|file)://|^mailto:", url):
         url = "https://" + url
+    _ensure_display()
     code, out = _run(["open", url])
+    if code == 0:
+        _keep_on_target()
     return ToolResult("已打开 " + url if code == 0 else f"打开失败：{_clip(out)}")
 
 
@@ -291,6 +352,7 @@ def list_apps() -> ToolResult:
 
 
 def run_applescript(script: str) -> ToolResult:
+    _ensure_display()
     code, out = _osascript(script, timeout=60)
     return ToolResult(f"退出码 {code}\n{_clip(out)}")
 
@@ -305,7 +367,12 @@ def system_status() -> ToolResult:
     )
     _, out = _run([SHELL, "-lc", script])
     _, front = _osascript('tell application "System Events" to name of first application process whose frontmost is true')
-    return ToolResult(_clip(out + "\n最前面的应用：" + front.strip()))
+    try:
+        import display
+        screens = display.describe()
+    except Exception as e:
+        screens = f"显示器：无法读取（{e}）"
+    return ToolResult(_clip(out + "\n最前面的应用：" + front.strip() + "\n" + screens))
 
 
 def set_volume(level: int) -> ToolResult:
@@ -324,10 +391,11 @@ def notify(message: str, title: str = "synneu") -> ToolResult:
 def take_screenshot() -> bytes | None:
     if not IS_MAC:
         return None
+    _ensure_display()
     path = os.path.join(tempfile.gettempdir(), f"synneu-shot-{int(time.time())}.png")
     try:
-        # -x 不出声；-t png；缩到最长边 1600 以减小体积
-        code, _ = _run(["screencapture", "-x", "-t", "png", path], timeout=15)
+        # -x 不出声；-m 只截主显示器（display 服务保证它是目标显示器：物理优先，否则虚拟）；缩到最长边 1600
+        code, _ = _run(["screencapture", "-x", "-m", "-t", "png", path], timeout=15)
         if code != 0 or not os.path.exists(path):
             return None
         _run(["sips", "-Z", "1600", path], timeout=15)
