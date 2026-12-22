@@ -6,6 +6,7 @@
   - LiveKit identity = Matrix 用户 ID（如 @me:synneu.io）：文字和语音共用一套账号
   - 每个 Matrix 房间对应一个 LiveKit 房间（mx_<hash>）
   - agent=true 时在令牌里写入 RoomAgentDispatch：房间创建时 LiveKit 自动把语音 AI 派发进来
+  - mode=duplex（真全双工）时不走 agent 派发，而是通知 duplex-agent 加入房间（端到端语音模型，单路）
 
 作用和 Element 的 lk-jwt-service 相同。没有用它，是因为 lk-jwt-service 通过联邦 API
 按 server_name 校验 OpenID，而这里关闭了联邦，域名也还没有解析到本机。
@@ -22,6 +23,8 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from livekit import api
+from typing import Literal
+
 from pydantic import BaseModel
 
 log = logging.getLogger("rtc-auth")
@@ -36,6 +39,10 @@ VOICE_AGENTS: dict[str, str] = dict(
     item.split("=", 1) for item in os.environ.get("VOICE_AGENTS", "voice-ai=").split(",") if "=" in item
 )
 DEFAULT_AGENT = next(iter(VOICE_AGENTS))
+# 真全双工：duplex-agent 的地址、调用密钥，以及它写通话记录用的 Matrix 账号
+DUPLEX_AGENT_URL = os.environ.get("DUPLEX_AGENT_URL", "").rstrip("/")
+DUPLEX_JOIN_SECRET = os.environ.get("DUPLEX_JOIN_SECRET") or LK_SECRET
+DUPLEX_MATRIX_USER = os.environ.get("DUPLEX_MATRIX_USER") or VOICE_AGENTS.get(DEFAULT_AGENT, "")
 TOKEN_TTL = datetime.timedelta(hours=6)
 
 app = FastAPI(title="synneu rtc-auth")
@@ -47,6 +54,7 @@ class TokenRequest(BaseModel):
     room_id: str | None = None   # Matrix 房间 ID；为空则使用用户自己的私人语音房间
     agent: bool = True           # 是否派发语音 AI 进房间
     agent_name: str | None = None  # 指定语音 AI；为空则按房间成员自动选择（有 @mac 就派 mac-ai）
+    mode: Literal["standard", "duplex"] = "standard"  # standard：识别→LLM→合成；duplex：端到端真全双工
 
 
 class TokenResponse(BaseModel):
@@ -81,6 +89,9 @@ async def voice_token(req: TokenRequest, authorization: str = Header("")):
         raise HTTPException(401, "invalid Matrix access token")
     user_id = r.json()["user_id"]
 
+    duplex = req.mode == "duplex"
+    if duplex and not DUPLEX_AGENT_URL:
+        raise HTTPException(503, "真全双工模式未启用（服务端需要 docker compose --profile duplex up -d）")
     if req.agent_name and req.agent_name not in VOICE_AGENTS:
         raise HTTPException(400, f"unknown agent {req.agent_name}")
     agent_name = req.agent_name or DEFAULT_AGENT
@@ -103,7 +114,7 @@ async def voice_token(req: TokenRequest, authorization: str = Header("")):
                 if membership.get(mx_user) in ("join", "invite"):
                     agent_name = name
                     break
-        agent_user = VOICE_AGENTS.get(agent_name, "")
+        agent_user = DUPLEX_MATRIX_USER if duplex else VOICE_AGENTS.get(agent_name, "")
         if req.agent and agent_user and membership.get(agent_user) not in ("join", "invite"):
             # 用发起人的身份把语音 AI 邀请进 Matrix 房间，它才能把通话记录发回来
             await http.post(
@@ -126,12 +137,24 @@ async def voice_token(req: TokenRequest, authorization: str = Header("")):
         .with_ttl(TOKEN_TTL)
         .with_grants(api.VideoGrants(room_join=True, room=room, can_publish=True, can_subscribe=True))
     )
-    if req.agent:
+    if duplex:
+        if req.agent:
+            r = await http.post(
+                f"{DUPLEX_AGENT_URL}/v1/join",
+                headers={"Authorization": f"Bearer {DUPLEX_JOIN_SECRET}"},
+                json={"room": room, "caller": user_id, "matrix_room_id": req.room_id},
+            )
+            if r.status_code != 200:
+                detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else r.text
+                raise HTTPException(r.status_code if r.status_code in (409, 503) else 502, detail or "duplex-agent 不可用")
+        agent_name = "duplex-ai"
+    elif req.agent:
         meta = json.dumps({"matrix_room_id": req.room_id, "user_id": user_id})
         token = token.with_room_config(
             api.RoomConfiguration(agents=[api.RoomAgentDispatch(agent_name=agent_name, metadata=meta)])
         )
 
-    log.info("token: %s → %s (room_id=%s, agent=%s)", user_id, room, req.room_id, agent_name if req.agent else None)
+    log.info("token: %s → %s (room_id=%s, mode=%s, agent=%s)", user_id, room, req.room_id, req.mode,
+             agent_name if req.agent else None)
     return TokenResponse(url=LK_PUBLIC_URL, token=token.to_jwt(), room=room, identity=user_id,
                          agent=agent_name if req.agent else None)

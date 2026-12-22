@@ -78,6 +78,10 @@ services:
       LIVEKIT_PUBLIC_URL: ws://${PUBLIC_HOST}:7880
       # 语音 AI 列表：agent_name=Matrix 账号。房间里有哪个 AI 账号就派发哪个，都没有时用第一个
       VOICE_AGENTS: "voice-ai=@${VOICE_BOT_USER}:${SERVER_NAME},mac-ai=@${MAC_BOT_USER}:${SERVER_NAME}"
+      # 真全双工（profile duplex）：duplex-agent 跑在宿主机网络上
+      DUPLEX_AGENT_URL: ${DUPLEX_AGENT_URL:-http://host.docker.internal:8094}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "8090:8090"
 
@@ -167,3 +171,40 @@ services:
       STATE_DIR: /state
     volumes:
       - ./data/claude-bot:/state
+
+  # ── 真全双工语音（可选，docker compose --profile duplex up -d）──────────────
+  # 端到端语音模型 MiniCPM-o 4.5，C++ 推理引擎 llama.cpp-omni，跑在 AMD GPU（ROCm）上
+  # 模型文件：./scripts/download-duplex-models.sh（约 9.5 GB）
+  omni:
+    profiles: [duplex]
+    build: ./duplex-ai/omni
+    image: synneu-omni:latest
+    restart: unless-stopped
+    devices: [/dev/kfd, /dev/dri]
+    group_add: [video, render]
+    security_opt: [seccomp=unconfined]
+    volumes:
+      - ./data/models/MiniCPM-o-4_5-gguf:/models:ro
+    ports:
+      - "127.0.0.1:9060:9060"   # 只给本机的 duplex-agent 用
+
+  # 把 LiveKit 通话桥接到 omni：用户音频每秒一段送进模型，模型的语音播回房间
+  duplex-agent:
+    profiles: [duplex]
+    build: ./duplex-ai/agent
+    restart: unless-stopped
+    network_mode: host          # 监听 8094（rtc-auth 调用，需要密钥）
+    depends_on: [livekit, omni, speech]
+    environment:
+      LIVEKIT_URL: ws://127.0.0.1:7880
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      OMNI_WS_URL: ws://127.0.0.1:9060/backend
+      SPEECH_BASE_URL: http://127.0.0.1:8091/v1
+      HOMESERVER_URL: http://127.0.0.1:8008
+      MATRIX_USER: "@${VOICE_BOT_USER}:${SERVER_NAME}"
+      MATRIX_PASSWORD: ${VOICE_BOT_PASSWORD}
+      STATE_DIR: /state
+      PORT: "8094"
+    volumes:
+      - ./data/duplex-agent:/state

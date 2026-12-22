@@ -12,7 +12,8 @@ export PATH="${FLUTTER_HOME:-$HOME/development/flutter-3.38}/bin:$PATH"
 export JAVA_HOME="${JAVA_HOME:-$HOME/.local/share/jdk/jdk-17.0.21.1+2}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 
-defines=()
+# 构建标识（版本号 + 时间），显示在 App“私有通信网络”页右上角菜单里，用来确认手机上装的是哪个包
+defines=(--dart-define="SYNNEU_BUILD=$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}') $(date '+%m-%d %H:%M')")
 if [[ -z ${NO_TEST_ACCOUNT:-} ]]; then
   defines+=(--dart-define="SYNNEU_TEST_USER=$TEST_USER" --dart-define="SYNNEU_TEST_PASSWORD=$TEST_PASSWORD")
 fi

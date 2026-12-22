@@ -2,7 +2,7 @@ name: synneu_io
 description: "集成 Git 和 AI Agent(ZeroClaw) 的多模态笔记应用，支持 Android 和 iOS。"
 publish_to: 'none'
 
-version: 1.0.0+1
+version: 1.0.2+3
 
 environment:
   sdk: ^3.9.2

@@ -53,6 +53,8 @@
 | claude-bot | — | profile `claude` |
 | element | 8088 | profile `web`，桌面浏览器客户端（可选，见下文“限制”） |
 | model-gateway | 8092 | nginx 加令牌鉴权，把 Ollama 和 speech 开放给局域网（给 mac_bot 用） |
+| omni | 127.0.0.1:9060 | profile `duplex`：真全双工语音模型 MiniCPM-o 4.5（llama.cpp-omni，AMD GPU） |
+| duplex-agent | 8094 | profile `duplex`：把 LiveKit 通话桥接到 omni，rtc-auth 调用（需密钥） |
 
 ## 部署
 
@@ -90,11 +92,38 @@ python scripts/e2e_test.py --user <用户名> --password <密码>
 | 其中：TTS 首包 | 约 0.28 s（Kokoro，CPU） |
 | 打断 | AI 说话时用户开口，AI 立即停止（记录里标“被打断”） |
 
+### 真全双工语音（可选）
+
+通话有两种模式，App 里点电话图标时选择：
+
+| | 标准语音（默认） | 真全双工（实验） |
+|---|---|---|
+| 原理 | VAD 断句 → SenseVoice → qwen3.5 → Kokoro | 端到端语音模型 MiniCPM-o 4.5，每秒判断一次“听”还是“说” |
+| 什么时候开口 | 检测到你说完（静音 0.35 s） | 模型自己决定；可以边听边说、自然插话 |
+| 延迟（说完 → 听到） | 约 1.6–2.0 s | 约 3 s（按 1 秒一段处理，结构性延迟） |
+| 能调用工具（如操作 Mac） | 能 | 不能 |
+| 并发 | 多路 | 一路（GPU 上一个模型实例；忙时提示稍后再试） |
+
+```bash
+./scripts/download-duplex-models.sh                 # 约 9.5 GB，到 data/models/MiniCPM-o-4_5-gguf
+docker compose --profile duplex up -d --build       # 首次编译 llama.cpp-omni（HIP）约 10 分钟，镜像约 42 GB
+python scripts/e2e_duplex_test.py --user test --password <密码>
+```
+
+- `duplex-ai/omni/Dockerfile` 编译 [llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni)（固定提交 465f441）并打上 `rocm-igpu.patch`：让集成显卡（ggml 里是 IGPU 类型）也能用 GPU，补上 Linux 下缺失的 CoreML 空实现。别的显卡改 `GPU_TARGETS`。
+- 只用 omni 的 WebSocket `/backend` 接口；它的 HTTP `/v1/stream/*` 接口在全双工模式下会卡死。
+- 纯数字静音会让模型一直不开口，duplex-agent 给每段输入加了极小的底噪（真实麦克风本来就有）。
+- 插话：模型自己经常不肯停（实测连说 49 秒不理会“请暂停”）。duplex-agent 检测到 AI 说话时用户持续开口 ≥ 0.5 s（`BARGE_IN_SECONDS`），
+  立即停播，并在用户说完前每段都带 `force_listen`。补丁让 omni 的 WS `force_listen` 走引擎自己的强制聆听（在上下文里写入 listen 标记），
+  否则模型会在用户说完后接着讲被打断的内容。实测：说“等一下，请暂停一下” → AI 约 0.5 s 内停播，随后回答“好的，我停下来了。”
+- 字幕和通话记录：AI 的话来自模型自己的文字输出；你的话由 duplex-agent 用能量 VAD 切段后交给 SenseVoice 转写。
+- 2026-12-22 实测（max395，Q4_K_M）：模型每段“听”约 90 ms、“说”约 200 ms，语音合成 RTF 0.15–0.27，实时运行；e2e 测试两问两答都正确，说完后约 3 s 开口。
+
 ### 手机连接
 
 1. 手机和服务器在同一局域网（当前服务器地址 `192.168.3.7`，**建议在路由器上做 DHCP 固定**）。
 2. App 首页右上角“私有通信网络”图标 → 点“使用测试账号（test）登录”，或输入自己的账号（服务器地址默认 `http://192.168.3.7:8008`，令牌服务默认 `http://192.168.3.7:8090`）。
-3. 右下角按钮 → 和千问聊天；右上角电话图标 → 和语音助手通话。
+3. 右下角按钮 → 和千问聊天；右上角电话图标 → 选择“标准语音”或“真全双工（实验）”后和语音助手通话。
 4. 如果手机连不上，检查服务器防火墙是否放行 TCP 8008、8090、7880、7881（mac_bot 还需要 8092）和 UDP 50000–50100：
    ```bash
    sudo ufw allow 8008,8090,8092,7880,7881/tcp && sudo ufw allow 50000:50100/udp
@@ -117,6 +146,7 @@ python scripts/e2e_test.py --user <用户名> --password <密码>
 - **不开端到端加密（E2EE）**：新房间默认不加密，bot 和 App 都不处理 Olm/Megolm。服务器在自己手里，链路靠局域网或 VPN 保护。
 - **只能局域网访问**：外网访问要等组网（Headscale/Tailscale）或 HTTPS 配好。
 - **没有推送通知**：App 在前台时同步消息。
+- 真全双工模式同一时间只能一路通话，不能调用工具；还没在真机上测过（回声消除由手机 WebRTC 负责，外放时可能被自己的声音打断）。
 - 语音 AI 目前只在通话发起时派发。多人通话时 AI 会回应所有人，还没做按发言人区分。
 
 ## 下一步
@@ -135,10 +165,13 @@ servers/
 ├── scripts/
 │   ├── init.sh             # 首次初始化
 │   ├── create-users.sh     # 创建账号
-│   └── e2e_test.py         # 端到端测试
+│   ├── download-duplex-models.sh  # 下载真全双工模型
+│   ├── e2e_test.py         # 端到端测试
+│   └── e2e_duplex_test.py  # 真全双工端到端测试
 ├── rtc-auth/               # Matrix → LiveKit 令牌
 ├── speech/                 # 本地 STT/TTS（OpenAI 兼容）
 ├── voice-agent/            # 语音 AI（LiveKit Agents）
+├── duplex-ai/              # 真全双工：omni（模型服务 Dockerfile + 补丁）、agent（LiveKit 桥接）
 ├── ai-bot/                 # 文字 AI（Matrix bot，qwen / claude 共用）
 ├── model-gateway/          # nginx 模型网关（令牌鉴权）
 ├── mac_bot/                # Mac mini 上运行的 AI 成员（不走 docker，见其 README）

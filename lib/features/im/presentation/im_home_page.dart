@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import '../data/matrix_service.dart';
 import '../domain/im_models.dart';
 import 'im_provider.dart';
+import 'voice_call_page.dart';
 
 /// 私有通信网络首页：未登录显示登录表单，已登录显示会话列表。
 class ImHomePage extends ConsumerWidget {
@@ -148,6 +149,11 @@ class _RoomListView extends ConsumerWidget {
             },
             itemBuilder: (_) => [
               PopupMenuItem(enabled: false, child: Text(mx.myUserId)),
+              const PopupMenuItem(
+                enabled: false,
+                child: Text('版本 ${String.fromEnvironment('SYNNEU_BUILD', defaultValue: 'dev')}',
+                    style: TextStyle(fontSize: 12)),
+              ),
               const PopupMenuItem(value: 'logout', child: Text('退出登录')),
             ],
           ),
@@ -192,8 +198,10 @@ class _RoomListView extends ConsumerWidget {
     final mx = ref.read(matrixServiceProvider);
     try {
       // 通话记录写入与语音助手的私聊房间
+      final mode = await pickCallMode(context);
+      if (mode == null) return;
       final roomId = await mx.openDirectChat(mx.normalizeUserId('voice'));
-      ref.read(voiceCallServiceProvider).start(mx.session!, roomId: roomId);
+      ref.read(voiceCallServiceProvider).start(mx.session!, roomId: roomId, mode: mode);
       if (context.mounted) context.push('/im/call');
     } catch (e) {
       if (context.mounted) {

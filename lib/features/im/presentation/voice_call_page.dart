@@ -7,6 +7,28 @@ import 'package:go_router/go_router.dart';
 import '../data/voice_call_service.dart';
 import 'im_provider.dart';
 
+/// 发起通话前选择模式；取消返回 null。
+Future<CallMode?> pickCallMode(BuildContext context) {
+  return showModalBottomSheet<CallMode>(
+    context: context,
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const ListTile(title: Text('语音通话模式')),
+          for (final m in CallMode.values)
+            ListTile(
+              leading: Icon(m == CallMode.duplex ? Icons.graphic_eq : Icons.record_voice_over_outlined),
+              title: Text(m.label),
+              subtitle: Text(m.description),
+              onTap: () => Navigator.pop(ctx, m),
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
 /// 通话页面：显示 AI 状态（聆听/思考/说话）、实时字幕、静音/外放/挂断。
 /// 全双工：AI 说话时你可以直接开口打断它。
 class VoiceCallPage extends ConsumerStatefulWidget {
@@ -43,7 +65,10 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
       CallState.active => switch (call.agentState) {
           AgentState.listening => ('正在听你说', Icons.hearing),
           AgentState.thinking => ('思考中…', Icons.psychology_outlined),
-          AgentState.speaking => ('正在说话（可以直接打断）', Icons.record_voice_over),
+          AgentState.speaking => (
+              call.mode == CallMode.duplex ? '正在说话（可以随时插话）' : '正在说话（可以直接打断）',
+              Icons.record_voice_over
+            ),
           AgentState.initializing => ('语音助手准备中…', Icons.hourglass_top),
           AgentState.unknown => ('已接通', Icons.call),
         },
@@ -57,7 +82,7 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
         if (didPop) call.reset();
       },
       child: Scaffold(
-        appBar: AppBar(title: const Text('语音通话')),
+        appBar: AppBar(title: Text('语音通话 · ${call.mode.label}')),
         body: SafeArea(
           child: Column(
             children: [
@@ -120,6 +145,7 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
 
 IconData _routeIcon(AudioRoute r) => switch (r) {
       AudioRoute.bluetooth => Icons.bluetooth_audio,
+      AudioRoute.bluetoothMedia => Icons.bluetooth_audio,
       AudioRoute.wired => Icons.headphones,
       AudioRoute.speaker => Icons.volume_up,
       AudioRoute.earpiece => Icons.phone_in_talk,
@@ -147,7 +173,13 @@ Future<void> _pickRoute(BuildContext context, VoiceCallService call) async {
           if (!routes.any((r) => r.isHeadset))
             const ListTile(
               dense: true,
-              title: Text('没检测到耳机？蓝牙耳机需要允许“附近的设备”权限，连接后会自动切换。'),
+              title: Text('没检测到耳机？请确认耳机已连接；蓝牙耳机需要允许“附近的设备”权限，连接后会自动切换。'),
+            ),
+          if (routes.contains(AudioRoute.bluetoothMedia))
+            const ListTile(
+              dense: true,
+              title: Text('这副蓝牙耳机只连上了媒体音频，通话音频没有连上，所以要用手机麦克风说话。'
+                  '想用耳机麦克风：在系统蓝牙设置里打开该耳机的“通话音频”，或断开后重新连接。'),
             ),
         ],
       ),

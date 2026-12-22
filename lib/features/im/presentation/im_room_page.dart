@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 
 import '../domain/im_models.dart';
 import 'im_provider.dart';
+import 'voice_call_page.dart';
 
 /// 聊天页面：消息时间线 + 输入框 + 语音通话入口。
 class ImRoomPage extends ConsumerStatefulWidget {
@@ -66,8 +67,12 @@ class _ImRoomPageState extends ConsumerState<ImRoomPage> {
   Future<void> _call() async {
     final mx = ref.read(matrixServiceProvider);
     final call = ref.read(voiceCallServiceProvider);
-    if (!call.inCall) call.start(mx.session!, roomId: widget.roomId);
-    context.push('/im/call');
+    if (!call.inCall) {
+      final mode = await pickCallMode(context);
+      if (mode == null || !mounted) return;
+      call.start(mx.session!, roomId: widget.roomId, mode: mode);
+    }
+    if (mounted) context.push('/im/call');
   }
 
   Future<void> _inviteMember() async {

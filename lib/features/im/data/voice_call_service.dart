@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -11,12 +12,27 @@ import '../domain/im_models.dart';
 
 enum CallState { idle, connecting, waitingAgent, active, ended, error }
 
+/// 通话模式
+enum CallMode {
+  /// 语音识别 → 千问 → 语音合成（可打断，能调用工具，例如操作 Mac）
+  standard('标准语音', '识别 → 大模型 → 合成，可打断，支持工具'),
+
+  /// 端到端语音模型 MiniCPM-o：边听边说，自己决定何时开口（实验，同一时间只能一路）
+  duplex('真全双工（实验）', '端到端语音模型，边听边说，自然插话；不能调用工具');
+
+  final String label;
+  final String description;
+  const CallMode(this.label, this.description);
+}
+
 /// 语音 AI 的状态（LiveKit Agents 通过参与者属性 lk.agent.state 发布）
 enum AgentState { unknown, initializing, listening, thinking, speaking }
 
 /// 音频输出设备（Android 上 deviceId 固定为这几种）
 enum AudioRoute {
   bluetooth('bluetooth', '蓝牙耳机'),
+  /// 蓝牙耳机只连上了媒体通道（通话通道没连上）：声音走耳机，麦克风用手机的
+  bluetoothMedia('bluetooth-a2dp', '蓝牙耳机（媒体通道，用手机麦克风）'),
   wired('wired-headset', '有线耳机'),
   speaker('speaker', '外放'),
   earpiece('earpiece', '听筒');
@@ -25,7 +41,7 @@ enum AudioRoute {
   final String label;
   const AudioRoute(this.deviceId, this.label);
 
-  bool get isHeadset => this == bluetooth || this == wired;
+  bool get isHeadset => this == bluetooth || this == bluetoothMedia || this == wired;
 
   static AudioRoute? fromId(String id) => values.where((r) => r.deviceId == id).firstOrNull;
 }
@@ -51,10 +67,14 @@ class VoiceCallService extends ChangeNotifier {
   String? _error;
   String? _roomId;
   bool _muted = false;
+  CallMode _mode = CallMode.standard;
   AudioRoute _route = AudioRoute.speaker;
   List<AudioRoute> _routes = const [];
   final Map<AudioRoute, String> _routeNames = {};
   StreamSubscription<List<MediaDevice>>? _deviceSub;
+  // Android：自己的音频路由通道（见 android/.../AudioRouteChannel.kt）；flutter_webrtc 自带的识别不到很多耳机
+  static const _routeChannel = MethodChannel('io.synneu/audio_route');
+  static bool get _nativeRoutes => defaultTargetPlatform == TargetPlatform.android;
   bool _userPicked = false;
   DateTime? _startedAt;
   final List<CallTranscript> _transcripts = [];
@@ -64,11 +84,15 @@ class VoiceCallService extends ChangeNotifier {
   String? get error => _error;
   String? get matrixRoomId => _roomId;
   bool get muted => _muted;
+  CallMode get mode => _mode;
   AudioRoute get route => _route;
   List<AudioRoute> get routes => _routes;
   String routeLabel(AudioRoute r) {
     final name = _routeNames[r];
-    return r == AudioRoute.bluetooth && name != null && name.isNotEmpty ? '${r.label}（$name）' : r.label;
+    if (name == null || name.isEmpty) return r.label;
+    if (r == AudioRoute.bluetooth) return '${r.label}（$name）';
+    if (r == AudioRoute.bluetoothMedia) return '蓝牙耳机 $name（媒体通道，用手机麦克风）';
+    return r.label;
   }
   DateTime? get startedAt => _startedAt;
   List<CallTranscript> get transcripts => List.unmodifiable(_transcripts);
@@ -77,8 +101,9 @@ class VoiceCallService extends ChangeNotifier {
   String? agentIdentity;
 
   /// 发起通话。[roomId] 为 Matrix 房间 ID，通话文字记录会写回该房间。
-  Future<void> start(ImSession session, {String? roomId, bool withAgent = true}) async {
+  Future<void> start(ImSession session, {String? roomId, bool withAgent = true, CallMode mode = CallMode.standard}) async {
     if (inCall) return;
+    _mode = mode;
     _roomId = roomId;
     _error = null;
     _transcripts.clear();
@@ -105,11 +130,16 @@ class VoiceCallService extends ChangeNotifier {
               'Authorization': 'Bearer ${session.accessToken}',
               'Content-Type': 'application/json',
             },
-            body: jsonEncode({'room_id': roomId, 'agent': withAgent}),
+            body: jsonEncode({'room_id': roomId, 'agent': withAgent, 'mode': mode.name}),
           )
           .timeout(const Duration(seconds: 15));
       if (res.statusCode != 200) {
-        throw Exception('获取通话令牌失败（${res.statusCode}）：${utf8.decode(res.bodyBytes)}');
+        final body = utf8.decode(res.bodyBytes);
+        String detail = body;
+        try {
+          detail = '${(jsonDecode(body) as Map<String, dynamic>)['detail'] ?? body}';
+        } catch (_) {}
+        throw Exception(res.statusCode == 409 || res.statusCode == 503 ? detail : '获取通话令牌失败（${res.statusCode}）：$detail');
       }
       final info = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
 
@@ -133,7 +163,13 @@ class VoiceCallService extends ChangeNotifier {
       await room.localParticipant?.setMicrophoneEnabled(true);
       _userPicked = false;
       await _refreshRoutes(autoSelect: true);
-      _deviceSub = Hardware.instance.onDeviceChange.stream.listen((_) => _refreshRoutes(autoSelect: true));
+      if (_nativeRoutes) {
+        _routeChannel.setMethodCallHandler((c) async {
+          if (c.method == 'changed' && inCall) await _refreshRoutes(autoSelect: true);
+        });
+      } else {
+        _deviceSub = Hardware.instance.onDeviceChange.stream.listen((_) => _refreshRoutes(autoSelect: true));
+      }
       _startedAt = DateTime.now();
 
       for (final p in room.remoteParticipants.values) {
@@ -230,14 +266,24 @@ class VoiceCallService extends ChangeNotifier {
   /// 耳机断开或用户没手动选过时回到外放。
   Future<void> _refreshRoutes({bool autoSelect = false}) async {
     try {
-      final outs = await Hardware.instance.audioOutputs();
       final found = <AudioRoute>[];
       _routeNames.clear();
-      for (final d in outs) {
-        final r = AudioRoute.fromId(d.deviceId);
+      void add(String id, String name) {
+        final r = AudioRoute.fromId(id);
         if (r != null && !found.contains(r)) {
           found.add(r);
-          _routeNames[r] = d.label;
+          _routeNames[r] = name;
+        }
+      }
+
+      if (_nativeRoutes) {
+        final outs = await _routeChannel.invokeListMethod<Map<Object?, Object?>>('outputs') ?? const [];
+        for (final d in outs) {
+          add('${d['kind']}', '${d['name'] ?? ''}');
+        }
+      } else {
+        for (final d in await Hardware.instance.audioOutputs()) {
+          add(d.deviceId, d.label);
         }
       }
       found.sort((a, b) => a.index.compareTo(b.index));
@@ -250,6 +296,10 @@ class VoiceCallService extends ChangeNotifier {
         } else if (!found.contains(_route) || !_userPicked) {
           final headset = found.where((r) => r.isHeadset).firstOrNull;
           await selectRoute(headset ?? AudioRoute.speaker, byUser: false);
+        } else if (_nativeRoutes) {
+          // 设备变化时系统或 flutter_webrtc 可能把输出改掉了：恢复成用户选的
+          final cur = await _routeChannel.invokeMethod<String>('current');
+          if (cur != _route.deviceId) await selectRoute(_route, byUser: false);
         }
       }
     } catch (e) {
@@ -262,6 +312,12 @@ class VoiceCallService extends ChangeNotifier {
     _route = r;
     if (byUser) _userPicked = true;
     try {
+      if (_nativeRoutes) {
+        final ok = await _routeChannel.invokeMethod<bool>('select', r.deviceId) ?? false;
+        if (!ok) debugPrint('select audio output failed: ${r.deviceId}');
+        notifyListeners();
+        return;
+      }
       if (r == AudioRoute.speaker || r == AudioRoute.earpiece) {
         // ignore: deprecated_member_use
         await Hardware.instance.setSpeakerphoneOn(r == AudioRoute.speaker);
@@ -294,6 +350,12 @@ class VoiceCallService extends ChangeNotifier {
   Future<void> _cleanup() async {
     await _deviceSub?.cancel();
     _deviceSub = null;
+    if (_nativeRoutes) {
+      _routeChannel.setMethodCallHandler(null);
+      try {
+        await _routeChannel.invokeMethod('reset');
+      } catch (_) {}
+    }
     final room = _room;
     _room = null;
     await _listener?.dispose();
