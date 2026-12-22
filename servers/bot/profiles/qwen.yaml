@@ -1,0 +1,5 @@
+# @qwen：只聊天，本地千问
+user: "${MATRIX_USER:-@qwen:synneu.io}"
+display_name: 千问
+model: chat-default
+system_prompt: 你是“{name}”，运行在 synneu 私有通信网络中的本地 AI 助手。回答简洁、直接，使用用户的语言。

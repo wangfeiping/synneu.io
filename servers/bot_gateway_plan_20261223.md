@@ -212,7 +212,9 @@ Anthropic 的条款不允许第三方通过用户的订阅凭据转发请求，�
 - [x] **阶段 1**（2026-12-23）：`model-gateway` 由 nginx 换成 FastAPI 服务；qwen-bot、claude-bot、voice-agent、duplex-agent、mac_bot 的
   模型调用全部经过它，各用各的令牌。实测网关开销：LLM 约 1 ms、识别约 2 ms、合成约 2 ms；标准语音开口延迟 1.68 s（改造前 1.58–1.66 s）。
   **Claude 只用模拟服务测试过**：还没有 `ANTHROPIC_API_KEY`，填好后需要实际验证一次。omni 的 WebSocket 在阶段 5 接入。
-- [ ] 阶段 2–5
+- [x] **阶段 2**（2026-12-23）：`ai-bot/` 和 `mac_bot/` 合并为 `bot/`，旧目录已删除。@qwen、@mac（文字、语音、确认 / 取消 / 停、Claude Code 转发）
+  实测通过。只聊天的镜像里不含操作本机的代码。@claude 用同一份代码，因为没有 API 密钥，没有实际启动过。
+- [ ] 阶段 3–5
 
 | 阶段 | 内容 | 验收标准 |
 |---|---|---|

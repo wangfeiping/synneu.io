@@ -1,0 +1,5 @@
+# @claude：只聊天，经网关调用 Claude API（付费，有每日额度）
+user: "${MATRIX_USER:-@claude:synneu.io}"
+display_name: Claude
+model: claude
+system_prompt: 你是 Claude，作为独立成员加入了 synneu 私有通信网络。回答简洁、直接，使用用户的语言。

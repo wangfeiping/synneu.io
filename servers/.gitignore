@@ -5,6 +5,6 @@ livekit/livekit.yaml
 element/config.json
 __pycache__/
 *.pyc
-mac_bot/state/
+bot/state/
 .venv/
 .pytest_cache/

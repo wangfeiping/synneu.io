@@ -154,7 +154,7 @@ services:
       - ./data/voice-agent:/state
 
   qwen-bot:
-    build: ./ai-bot
+    build: ./bot
     restart: unless-stopped
     network_mode: host
     depends_on: [synapse, model-gateway]
@@ -164,15 +164,13 @@ services:
       MATRIX_PASSWORD: ${QWEN_BOT_PASSWORD}
       GATEWAY_URL: http://127.0.0.1:50004/v1
       GATEWAY_TOKEN: ${GATEWAY_TOKEN_QWEN}
-      LLM_MODEL: chat-default
-      BOT_DISPLAY_NAME: 千问
-      SYSTEM_PROMPT: 你是“千问”，运行在 synneu 私有通信网络中的本地 AI 助手。回答简洁、直接，使用用户的语言。
+      BOT_PROFILE: qwen      # bot/profiles/qwen.yaml
       STATE_DIR: /state
     volumes:
       - ./data/qwen-bot:/state
 
   claude-bot:
-    build: ./ai-bot
+    build: ./bot
     restart: unless-stopped
     profiles: ["claude"]     # 填好 ANTHROPIC_API_KEY 后：docker compose --profile claude up -d
     network_mode: host
@@ -183,9 +181,7 @@ services:
       MATRIX_PASSWORD: ${CLAUDE_BOT_PASSWORD}
       GATEWAY_URL: http://127.0.0.1:50004/v1
       GATEWAY_TOKEN: ${GATEWAY_TOKEN_CLAUDE}
-      LLM_MODEL: claude
-      BOT_DISPLAY_NAME: Claude
-      SYSTEM_PROMPT: 你是 Claude，作为独立成员加入了 synneu 私有通信网络。回答简洁、直接，使用用户的语言。
+      BOT_PROFILE: claude    # bot/profiles/claude.yaml
       STATE_DIR: /state
     volumes:
       - ./data/claude-bot:/state
