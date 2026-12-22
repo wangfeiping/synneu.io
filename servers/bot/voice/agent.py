@@ -254,7 +254,7 @@ class ZeroClawVoiceAgent(Agent):
                 if r.get("stopReason") == "cancelled":
                     await q.put("好的，已经停下了。")
             except Exception as e:
-                if tools_done and "invalid semantic completion" in str(e):
+                if tools_done and zc_bridge.EMPTY_ANSWER in str(e):
                     log.warning("zeroclaw: empty final answer after %d tool(s)", len(tools_done))
                     await q.put("好的，已经做完了。")
                 else:

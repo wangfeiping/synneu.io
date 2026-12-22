@@ -15,6 +15,35 @@
 | `POST /embeddings` | 向量（还没有配置模型） |
 | `POST /audio/transcriptions`、`/audio/speech` | 语音识别、语音合成（流式） |
 
+## agent 接口
+
+agent 有会话、会执行工具、会停下来等确认，所以不放在聊天接口里：
+
+| 接口 | 用途 |
+|---|---|
+| `GET /agents` | 当前令牌可用的 agent、所在主机、是否在线 |
+| `POST /agents/{id}/sessions` | 新建会话，返回 `{"id": …}` |
+| `POST /sessions/{sid}/turns` | `{"input": "文字"}`，流式返回事件（SSE），轮次编号在响应头 `X-Turn-Id` |
+| `GET /sessions/{sid}/turns/{tid 或 latest}?after=N` | 断线后从第 N 个事件之后接着读（只保留最近一轮） |
+| `POST /sessions/{sid}/cancel` | 中断当前一轮 |
+| `DELETE /sessions/{sid}` | 关闭会话 |
+
+事件：`text.delta`、`tool.started`、`tool.finished`、`permission.pending`、`permission.resolved`、`done`、`error`。
+
+| agent | 说明 |
+|---|---|
+| `mac.zeroclaw` | Mac 上的 ZeroClaw（本地模型） |
+| `mac.claude` | Mac 上的 Claude Code，用**用户本人**的登录运行官方 `claude` 程序。**只能授权给用户自己的令牌**；要给别人用，先改用 API 密钥 |
+| `ubuntu.local` | @ubuntu 的本地模型和工具 |
+
+- 各主机上的 bot 主动连接网关登记 agent（`WS /agents/connect`，需要 `agent_host` 权限），网关不主动连接主机。
+- **没有“批准”接口。** 需要确认的操作由那台主机直接发到用户最近和它的 bot 私聊的房间，用户回复「确认 编号」才执行。网关被攻破也批准不了。
+- 任务在主机上执行，不受客户端断线、网关重启影响，重连后补发缺少的事件。主机上的 bot 重启则会话丢失。
+
+命令行使用：`python scripts/agent.py`（列出）、`python scripts/agent.py mac.claude "……"`。
+
+## 模型名
+
 | 逻辑模型名 | 当前对应 |
 |---|---|
 | `chat-default` | 本地 `QWEN_MODEL` |
@@ -54,4 +83,5 @@
 ```bash
 pip install -r requirements.txt pytest
 python -m pytest tests        # 用模拟的上游服务，不访问外网
+python ../scripts/e2e_agents.py --help   # 用真实 agent 测试
 ```

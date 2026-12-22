@@ -21,7 +21,6 @@ from core.settings import STATE_DIR
 
 log = logging.getLogger("bot.claude")
 EVENTS = STATE_DIR / "claude-events.jsonl"
-NOTIFY_ROOM_FILE = STATE_DIR / "claude-notify-room"
 TMUX = shutil.which("tmux") or os.path.expanduser("~/.local/bin/tmux")
 DECOR_RE = re.compile(r"^[\s─╌━═│▔▁▎]*$")
 
@@ -64,18 +63,6 @@ def send_text(session: str, text: str) -> None:
 
 def send_key(session: str, key: str) -> None:
     tmux("send-keys", "-t", session, key)
-
-
-def notify_room() -> str | None:
-    if NOTIFY_ROOM_FILE.exists():
-        return NOTIFY_ROOM_FILE.read_text().strip() or None
-    return os.environ.get("CLAUDE_NOTIFY_ROOM") or None
-
-
-def set_notify_room(room_id: str) -> None:
-    if notify_room() != room_id:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        NOTIFY_ROOM_FILE.write_text(room_id)
 
 
 def format_questions(questions) -> str:

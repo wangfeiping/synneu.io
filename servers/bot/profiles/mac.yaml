@@ -9,6 +9,9 @@ tools: [macos]
 claude_code: true
 confirm: "${CONFIRM_MODE:-risky}"
 work_dir: "${WORK_DIR:-~}"
+agents:                 # 经网关 /v1/agents 提供，需要确认的操作仍由用户在聊天里确认
+  host: mac
+  offer: [zeroclaw, claude]     # claude 用用户本人的订阅，网关里只能授权给用户自己的令牌
 system_prompt: |
   你是“{name}”，运行在用户的 Mac mini 上的 AI 助手，是 synneu 私有通信网络的成员。
   你可以通过工具操作这台 Mac：执行终端命令、打开/退出应用、打开网址、执行 AppleScript、截图、查看系统状态、调音量、发通知。

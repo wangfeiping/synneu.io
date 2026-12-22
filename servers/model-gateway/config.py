@@ -40,6 +40,8 @@ class Client:
     models: list[str]
     priority: str = "normal"        # normal | realtime
     paid_tokens_per_day: int = 0
+    agents: list[str] = field(default_factory=list)   # 可以使用的 agent（<主机>.<名字>）
+    agent_host: str = ""                              # 允许以这个主机名登记 agent
 
 
 def _expand(v):
@@ -74,11 +76,14 @@ class Config:
                 continue
             if len(c["token"]) < 16:
                 raise ValueError(f"调用方 {n} 的令牌太短（至少 16 位）")
-            if unknown := [m for m in c["models"] if m not in models]:
+            if unknown := [m for m in c.get("models", []) if m not in models]:
                 raise ValueError(f"调用方 {n} 引用了不存在的模型：{unknown}")
-            clients.append(Client(name=n, **{**c, "paid_tokens_per_day": int(c.get("paid_tokens_per_day") or 0)}))
+            clients.append(Client(name=n, **{"models": [], **c, "paid_tokens_per_day": int(c.get("paid_tokens_per_day") or 0)}))
         if len({c.token for c in clients}) != len(clients):
             raise ValueError("有两个调用方使用了相同的令牌")
+        hosts = [c.agent_host for c in clients if c.agent_host]
+        if len(set(hosts)) != len(hosts) or any("." in h for h in hosts):
+            raise ValueError("agent_host 重复，或含有 “.”")
         return cls(providers, models, clients)
 
     def client_for(self, token: str) -> Client | None:

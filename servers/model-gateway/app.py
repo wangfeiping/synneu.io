@@ -7,6 +7,7 @@
   POST /v1/embeddings
   POST /v1/audio/transcriptions    语音识别
   POST /v1/audio/speech            语音合成（流式）
+  /v1/agents、/v1/sessions          各主机上的 agent，见 agents.py
 
 鉴权：Authorization: Bearer <令牌>（或 x-api-key）。每个调用方一个令牌，只能用配置里允许的模型。
 供应商密钥只在这里，不会返回给调用方；日志和用量库不记录内容。
@@ -29,20 +30,15 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+import agents
 import claude
+from common import MAX_BODY, ApiError, authenticate, read_body, read_json
 from config import Client, Config, Model
 from limits import Gate, Usage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("model-gateway")
-
-MAX_BODY = 50 * 1024 * 1024
-
-
-class ApiError(Exception):
-    def __init__(self, status: int, message: str, code: str = "invalid_request_error") -> None:
-        self.status, self.message, self.code = status, message, code
 
 
 @asynccontextmanager
@@ -54,12 +50,14 @@ async def lifespan(app: FastAPI):
     app.state.claude = {n: anthropic.AsyncAnthropic(api_key=p.api_key, base_url=p.base_url)
                         for n, p in cfg.providers.items() if p.type == "anthropic" and p.api_key}
     app.state.replies = claude.ReplyCache()
+    app.state.hub = agents.Hub(app.state.usage)
     log.info("调用方：%s", "、".join(c.name for c in cfg.clients) or "无")
     yield
     await app.state.http.aclose()
 
 
 app = FastAPI(title="synneu model-gateway", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(agents.router)
 
 
 @app.exception_handler(ApiError)
@@ -69,15 +67,6 @@ async def _api_error(_req: Request, e: ApiError):
 
 
 # ── 鉴权、选模型、额度 ────────────────────────────────────────────────
-
-
-def authenticate(req: Request) -> Client:
-    auth = req.headers.get("authorization", "")
-    token = auth[7:].strip() if auth.lower().startswith("bearer ") else req.headers.get("x-api-key", "")
-    client = app.state.cfg.client_for(token) if token else None
-    if client is None:
-        raise ApiError(401, "令牌无效", "authentication_error")
-    return client
 
 
 def pick_model(client: Client, name: str | None, kind: str) -> Model:
@@ -93,26 +82,6 @@ def pick_model(client: Client, name: str | None, kind: str) -> Model:
         if used >= limit:
             raise ApiError(429, f"{client.name} 今天的付费额度已用完（{used}/{limit} token）", "quota_exceeded")
     return m
-
-
-async def read_json(req: Request) -> dict:
-    raw = await read_body(req)
-    try:
-        body = json.loads(raw)
-    except ValueError:
-        body = None
-    if not isinstance(body, dict):
-        raise ApiError(400, "请求体不是 JSON 对象")
-    return body
-
-
-async def read_body(req: Request) -> bytes:
-    data = bytearray()
-    async for part in req.stream():
-        data += part
-        if len(data) > MAX_BODY:
-            raise ApiError(413, "请求体超过 50 MB")
-    return bytes(data)
 
 
 # ── 一次调用：排队、记录、释放资源 ────────────────────────────────────

@@ -1,5 +1,5 @@
-from agents.zeroclaw_bridge import denied_keys, needs_nudge
-from agents.zeroclaw import Permission
+from agents.zeroclaw_bridge import denied_keys, needs_nudge, permission_action, rejected
+from agents.zeroclaw import Permission, ToolCall
 
 
 def test_needs_nudge():
@@ -13,3 +13,11 @@ def test_denied_keys():
     assert denied_keys(Permission("Approve file_write?", "", "file_write")) >= {"file_write"}
     assert "shell" not in denied_keys(Permission("Approve shell?", "approved: false, command: rm x", "shell"))
     assert "rm x" in denied_keys(Permission("Approve shell?", "approved: false, command: rm x", "shell"))
+
+
+def test_truncated_command():
+    p = Permission("Approve shell?", "approved: false, command: echo a && echo b…", "shell")
+    assert "看不到" in permission_action(p)
+    denied = denied_keys(p)
+    assert rejected(ToolCall("1", "echo a && echo bcd; rm x"), denied) and not rejected(ToolCall("1", "echo c"), denied)
+    assert "看不到" not in permission_action(Permission("Approve shell?", "approved: false, command: ls", "shell"))

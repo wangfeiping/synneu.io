@@ -39,5 +39,7 @@ clients:
   claude-bot: {token: "${GATEWAY_TOKEN_CLAUDE:-}", models: [claude], paid_tokens_per_day: "${CLAUDE_TOKENS_PER_DAY:-500000}"}
   voice-agent: {token: "${GATEWAY_TOKEN_VOICE:-}", models: [voice-chat, stt, tts], priority: realtime}
   duplex-agent: {token: "${GATEWAY_TOKEN_DUPLEX:-}", models: [stt], priority: realtime}
-  ubuntu: {token: "${GATEWAY_TOKEN_UBUNTU:-}", models: [chat-default, voice-chat, vision, stt, tts]}
-  mac: {token: "${MODEL_GATEWAY_TOKEN:-}", models: [chat-default, voice-chat, vision, stt, tts, "qwen3.5:9b", "qwen3.5:35b", "qwen3-vl:32b", sense-voice, kokoro]}
+  ubuntu: {token: "${GATEWAY_TOKEN_UBUNTU:-}", models: [chat-default, voice-chat, vision, stt, tts], agent_host: ubuntu}
+  mac: {token: "${MODEL_GATEWAY_TOKEN:-}", models: [chat-default, voice-chat, vision, stt, tts, "qwen3.5:9b", "qwen3.5:35b", "qwen3-vl:32b", sense-voice, kokoro], agent_host: mac}
+  # 用户自己的程序和命令行（scripts/agent.py）。mac.claude 用的是用户本人的 Claude 订阅：只能给用户用，不要加给其他调用方
+  personal: {token: "${GATEWAY_TOKEN_PERSONAL:-}", models: [chat-default, vision, stt, tts], agents: [mac.zeroclaw, mac.claude, ubuntu.local]}

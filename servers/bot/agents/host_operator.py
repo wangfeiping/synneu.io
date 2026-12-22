@@ -19,12 +19,13 @@ from dataclasses import dataclass, field
 import httpx
 
 import tools
-from agents import claude_code, zeroclaw_bridge as zc_bridge
+from agents import claude_code, connector, zeroclaw_bridge as zc_bridge
+from agents.notify import notify_room, set_notify_room
 from agents.zeroclaw import Permission, SessionStore, ToolCall, TurnHandlers, ZeroClaw
 from agents.zeroclaw_bridge import STOP_RE, USE_ZEROCLAW, console, permission_action, tool_action
 from core import gateway
 from core.bot import is_dm, mx, recent_messages, visible_body
-from core.settings import CLAUDE_CODE, MX_USER, ALLOWED_USERS, STATE_DIR, SYSTEM_PROMPT
+from core.settings import AGENTS, CLAUDE_CODE, MX_USER, ALLOWED_USERS, STATE_DIR, SYSTEM_PROMPT
 from policy import audit
 
 log = logging.getLogger("bot.operator")
@@ -35,6 +36,8 @@ CONFIRM_RE = re.compile(r"^\s*(确认|确定|执行|是|是的|好|好的|可以
 # 模型没调用工具却声称做了某个操作（幻觉）
 CLAIM_RE = re.compile(r"(已|已经|成功|正在)(为您|为你|帮您|帮你)?(在终端)?(执行|运行|打开|关闭|退出|删除|创建|写入|修改|设置|发送|截图|完成|重启)|需要确认|回复「确认」"
                       r"|请(您|你)?(先)?确认|是否(继续|确认|执行)|我(将|会)(为|帮)(您|你)")
+NUDGE = ("（系统提示：上一条请求需要调用工具来完成，不能直接给出结果。"
+         "请现在调用相应的工具（需要确认的操作，系统会自动请用户确认，不用口头询问）；如果确实做不到，就如实简短说明原因。）")
 CANCEL_RE = re.compile(r"^\s*(取消|不|不要|否|算了|别|放弃|no|n|cancel)\s*[。.!！]*\s*$", re.I)
 
 busy: dict[str, list[tuple[str, str]]] = {}  # 正在处理的房间 → 排队的消息 (发送人, 内容)
@@ -169,7 +172,7 @@ async def zc_run(room_id: str, turn: ZcTurn, sender: str, body: str) -> None:
         else:
             await mx.send_text(room_id, "（ZeroClaw 没有给出回答）", notice=True)
     except Exception as e:
-        if tools_done and "invalid semantic completion" in str(e):
+        if tools_done and zc_bridge.EMPTY_ANSWER in str(e):
             # 小模型有时把最终回答写进“思考”而不是回答里，ZeroClaw 报错；操作其实已经做完，告诉用户结果
             log.warning("zeroclaw: empty final answer after %d tool(s): %s", len(tools_done), e)
             last = tools_done[-1]
@@ -250,8 +253,7 @@ async def agent_loop(room_id: str, messages: list[dict], who: str, used_tool: bo
                 log.warning("hallucinated action, nudging: %s", text[:100])
                 # 不把编造的回答放进上下文，只追加提示后重试；同时请求强制调用工具（Ollama 目前会忽略 tool_choice）
                 nudged = force = True
-                messages.append({"role": "user", "content": "（系统提示：上一条请求需要调用工具来完成，不能直接给出结果。"
-                                 "请现在调用相应的工具（需要确认的操作，系统会自动请用户确认，不用口头询问）；如果确实做不到，就如实简短说明原因。）"})
+                messages.append({"role": "user", "content": NUDGE})
                 continue
             await mx.send_text(room_id, text)
             return
@@ -329,7 +331,7 @@ CLAUDE_KEY_RE = re.compile(r"^\s*([1-9]|esc)\s*$", re.I)
 
 
 async def on_claude_event(e: dict) -> None:
-    room, sess = claude_code.notify_room(), e.get("session")
+    room, sess = notify_room(), e.get("session")
     if not room or not sess:
         return
     claude_state["last"] = sess
@@ -392,9 +394,13 @@ async def start() -> None:
         await zc.ensure_started()
     if CLAUDE_CODE:
         claude_watcher = asyncio.create_task(claude_code.watch(on_claude_event))
+    if AGENTS:
+        await connector.start(zc)
 
 
 async def stop() -> None:
+    if AGENTS:
+        await connector.stop()
     if claude_watcher:
         claude_watcher.cancel()
     if zc:
@@ -402,11 +408,12 @@ async def stop() -> None:
 
 
 async def handle(room_id: str, sender: str, body: str) -> None:
-    if CLAUDE_CODE:
-        if is_dm(room_id):
-            claude_code.set_notify_room(room_id)  # claude 的通知发到用户最近私聊本 bot 的房间
-        if await claude_reply(room_id, body):
-            return
+    if is_dm(room_id):
+        set_notify_room(room_id)
+    if AGENTS and await connector.confirm_reply(room_id, body):
+        return
+    if CLAUDE_CODE and await claude_reply(room_id, body):
+        return
     if USE_ZEROCLAW:
         await zc_handle(room_id, sender, body)
     else:

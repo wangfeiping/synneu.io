@@ -93,6 +93,7 @@ def upstream():
 
 
 T_BOT, T_CLAUDE = "bot-token-0123456789", "claude-token-0123456789"
+T_HOST, T_PERSONAL = "host-token-0123456789", "personal-token-0123456789"
 
 
 @pytest.fixture
@@ -114,6 +115,8 @@ models:
 clients:
   bot: {{token: {T_BOT}, models: [chat-default, claude, stt, tts]}}
   cl: {{token: {T_CLAUDE}, models: [claude, nokey], paid_tokens_per_day: 200}}
+  host: {{token: {T_HOST}, agent_host: pc}}
+  personal: {{token: {T_PERSONAL}, agents: [pc.local, pc.other]}}
   disabled: {{token: "${{NOPE:-}}", models: [claude]}}
 """)
     monkeypatch.setenv("KEY", "sk-secret")

@@ -53,7 +53,7 @@
 | qwen-bot | — | Matrix 文字 AI，流式输出（编辑消息） |
 | claude-bot | — | profile `claude` |
 | element | 50005 | profile `web`，桌面浏览器客户端（可选，见下文“限制”） |
-| model-gateway | 50004（仅本机和局域网 IPv4） | **所有 AI 调用的统一入口**，见 [`model-gateway/`](./model-gateway/README.md) |
+| model-gateway | 50004（仅本机和局域网 IPv4） | **所有 AI 和 agent 调用的统一入口**，见 [`model-gateway/`](./model-gateway/README.md) |
 | omni | 127.0.0.1:9060 | profile `duplex`：真全双工语音模型 MiniCPM-o 4.5（llama.cpp-omni，AMD GPU） |
 | duplex-agent | 50006 | profile `duplex`：把 LiveKit 通话桥接到 omni，rtc-auth 调用（需密钥） |
 

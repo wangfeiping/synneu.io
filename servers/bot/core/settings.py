@@ -47,7 +47,7 @@ def _names(v) -> set[str]:
 
 
 KEYS = {"user", "display_name", "model", "vision_model", "system_prompt", "other_bots", "allowed_users", "brain", "tools", "confirm",
-        "claude_code", "work_dir"}
+        "claude_code", "work_dir", "agents"}
 
 load_env(ROOT / ".env")
 PROFILE = os.environ.get("BOT_PROFILE", "")
@@ -78,7 +78,8 @@ BRAIN: str = (_p.get("brain") or ("local" if TOOLS else "none")).lower()   # non
 CLAUDE_CODE = str(_p.get("claude_code") or "").lower() in ("1", "true", "yes", "on")
 CONFIRM_MODE: str = _p.get("confirm") or "risky"                            # risky | always | never
 WORK_DIR = os.path.expanduser(_p.get("work_dir") or "~")
-OPERATOR = bool(TOOLS or CLAUDE_CODE or BRAIN != "none")
+AGENTS: dict = _p.get("agents") or {}   # 提供给网关的 agent：{host: 网关里登记的主机名, offer: [local | zeroclaw | claude]}
+OPERATOR = bool(AGENTS or TOOLS or CLAUDE_CODE or BRAIN != "none")
 
 if BRAIN not in ("none", "local", "zeroclaw"):
     raise SystemExit(f"brain 只能是 none / local / zeroclaw，现在是 {BRAIN}")

@@ -14,7 +14,7 @@ main.py             启动文字 bot（BOT_PROFILE 指定配置）
 core/               配置、Matrix、网关调用、主循环和聊天
 policy/             shell：命令风险判断（safe 直接执行 / confirm 要确认 / deny 拒绝）；audit：审计日志
 tools/              工具：common（登记、判断、执行）、macos、linux、display
-agents/             操作本机：host_operator（工具循环和确认）、ZeroClaw、Claude Code
+agents/             操作本机：host_operator（工具循环和确认）、ZeroClaw、Claude Code；connector / runners：把本机 agent 提供给网关
 voice/              语音端（LiveKit Agents）
 profiles/           各 bot 的配置
 deploy/             部署脚本和说明
@@ -31,6 +31,8 @@ deploy/             部署脚本和说明
   - 语音：只有在 AI 提出确认**之后**、用户**最新说的一句话**里明确同意（且不含“不/别/取消”）才执行。
   - 标为 `high` 的操作（如 @ubuntu 的命令）只接受文字确认。
 - 用户写明命令时（“在终端执行：…”）按原样执行，不经过模型。
+- 经网关 `/v1/agents` 来的请求同样要用户在聊天里确认，而且必须带编号（「确认 7K2M」），避免和聊天里的其他确认混淆。
+- ZeroClaw 会截断长命令，这时确认提示会注明看不到后半段。
 - 「停」中断本房间正在执行的命令，连同它的子进程。
 - 每个操作都写审计日志（`STATE_DIR/audit.jsonl`，Linux 上另写系统日志）。命令拿不到 bot 自己的密码和令牌。
 - 模型没调用工具却声称“已执行”时，程序会提醒它真正调用工具。

@@ -26,7 +26,7 @@ if [[ ! -f .env ]]; then
       -e "s/^ACCOUNT_PASSWORD=.*/ACCOUNT_PASSWORD=$(rand 20)/" \
       -e "s/^TEST_PASSWORD=.*/TEST_PASSWORD=$(rand 12)/" \
       -e "s/^MODEL_GATEWAY_TOKEN=.*/MODEL_GATEWAY_TOKEN=$(rand 40)/" \
-      $(for n in QWEN CLAUDE VOICE DUPLEX UBUNTU; do echo "-e s/^GATEWAY_TOKEN_$n=.*/GATEWAY_TOKEN_$n=$(rand 40)/"; done) \
+      $(for n in QWEN CLAUDE VOICE DUPLEX UBUNTU PERSONAL; do echo "-e s/^GATEWAY_TOKEN_$n=.*/GATEWAY_TOKEN_$n=$(rand 40)/"; done) \
       .env.example > .env
   chmod 600 .env
 fi
@@ -37,7 +37,7 @@ add_var MAC_BOT_PASSWORD "$(rand 24)"
 add_var UBUNTU_BOT_USER ubuntu
 add_var UBUNTU_BOT_PASSWORD "$(rand 24)"
 add_var MODEL_GATEWAY_TOKEN "$(rand 40)"
-for n in QWEN CLAUDE VOICE DUPLEX UBUNTU; do add_var GATEWAY_TOKEN_$n "$(rand 40)"; done
+for n in QWEN CLAUDE VOICE DUPLEX UBUNTU PERSONAL; do add_var GATEWAY_TOKEN_$n "$(rand 40)"; done
 add_var CLAUDE_TOKENS_PER_DAY 500000
 add_var ACCOUNT_USER me
 add_var ACCOUNT_PASSWORD "$(rand 20)"

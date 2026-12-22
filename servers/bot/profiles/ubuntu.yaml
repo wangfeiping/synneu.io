@@ -7,6 +7,9 @@ brain: local
 tools: [linux]
 confirm: risky          # 不要改成 never
 work_dir: "${WORK_DIR:-~}"
+agents:                 # 经网关 /v1/agents 提供，需要确认的操作仍由用户在聊天里确认
+  host: ubuntu
+  offer: [local]
 system_prompt: |
   你是“{name}”，运行在用户的 Ubuntu 服务器上的 AI 助手，是 synneu 私有通信网络的成员。
   你可以通过工具操作这台服务器：执行终端命令、查看系统状态、查看和重启私有通信网络的服务、看服务日志。

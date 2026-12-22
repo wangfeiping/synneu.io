@@ -34,7 +34,10 @@ def permission_action(p: Permission) -> str:
     """待批准操作的说明。ZeroClaw 的 detail 形如 "approved: false, command: rm x"。"""
     m = re.search(r"command:\s*(.+)$", p.detail or "", re.S)
     if m:
-        return f"在终端执行：{m.group(1).strip()}"
+        cmd = m.group(1).strip()
+        # ZeroClaw 会截断长命令（约 100 字），协议里拿不到完整内容：明确告诉用户，避免在看不到后半段时放心批准
+        return f"在终端执行：{cmd}" + ("\n（注意：命令太长，ZeroClaw 只给出了前面这部分，后面的内容看不到。不放心就取消，让它分成几条短命令）"
+                                  if cmd.endswith("…") else "")
     return (p.detail or p.title or "未知操作").strip()
 
 
@@ -51,8 +54,14 @@ def denied_keys(p: Permission) -> set[str]:
 
 def rejected(tc: ToolCall, denied: set[str] | None = None) -> bool:
     """ZeroClaw 对被拒绝的操作也会发工具事件：先发 tool_call（和批准的一样），结果里才有 “Denied by user”。
-    所以要记下用户拒绝的命令（denied），按命令跳过。"""
-    return bool(denied and (tc.title or "").strip() in denied) or (tc.output or "").startswith("Denied by user")
+    所以要记下用户拒绝的命令（denied），按命令跳过；确认请求里的长命令是截断的，按开头匹配。"""
+    title = (tc.title or "").strip()
+    return any(title == d or d.endswith("…") and title.startswith(d[:-1]) for d in denied or ()) or \
+        (tc.output or "").startswith("Denied by user")
+
+
+# 小模型有时把最终回答写进“思考”里，ZeroClaw 报这个错；操作其实已经做完
+EMPTY_ANSWER = "invalid semantic completion"
 
 
 def clean_reply(text: str) -> str:
