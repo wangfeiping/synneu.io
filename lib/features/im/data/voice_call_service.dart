@@ -123,6 +123,22 @@ class VoiceCallService extends ChangeNotifier {
         } catch (_) {}
       }
 
+      // 锁屏 / 切后台时保持通话：带 microphone 类型的前台服务（必须在前台时启动，这里正是用户点了通话）
+      if (_nativeRoutes) {
+        try {
+          await Permission.notification.request();
+        } catch (_) {}
+        try {
+          await _routeChannel.invokeMethod('startCallService', {
+            'title': '语音通话中 · ${mode.label}',
+            'text': '锁屏后通话继续；点按返回',
+          });
+        } catch (e) {
+          debugPrint('start call service: $e');
+        }
+        _routeChannel.setMethodCallHandler(_onNativeCall);
+      }
+
       final res = await http
           .post(
             Uri.parse('${session.rtcAuthUrl}/v1/voice/token'),
@@ -163,11 +179,7 @@ class VoiceCallService extends ChangeNotifier {
       await room.localParticipant?.setMicrophoneEnabled(true);
       _userPicked = false;
       await _refreshRoutes(autoSelect: true);
-      if (_nativeRoutes) {
-        _routeChannel.setMethodCallHandler((c) async {
-          if (c.method == 'changed' && inCall) await _refreshRoutes(autoSelect: true);
-        });
-      } else {
+      if (!_nativeRoutes) {
         _deviceSub = Hardware.instance.onDeviceChange.stream.listen((_) => _refreshRoutes(autoSelect: true));
       }
       _startedAt = DateTime.now();
@@ -347,6 +359,12 @@ class VoiceCallService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 原生侧回调：设备变化 / 通知栏点了“挂断”
+  Future<void> _onNativeCall(MethodCall c) async {
+    if (c.method == 'changed' && inCall && _room != null) await _refreshRoutes(autoSelect: true);
+    if (c.method == 'hangup' && inCall) await hangUp();
+  }
+
   Future<void> _cleanup() async {
     await _deviceSub?.cancel();
     _deviceSub = null;
@@ -354,6 +372,7 @@ class VoiceCallService extends ChangeNotifier {
       _routeChannel.setMethodCallHandler(null);
       try {
         await _routeChannel.invokeMethod('reset');
+        await _routeChannel.invokeMethod('stopCallService');
       } catch (_) {}
     }
     final room = _room;

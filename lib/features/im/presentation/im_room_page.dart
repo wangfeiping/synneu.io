@@ -70,6 +70,8 @@ class _ImRoomPageState extends ConsumerState<ImRoomPage> {
     if (!call.inCall) {
       final mode = await pickCallMode(context);
       if (mode == null || !mounted) return;
+      await ensureBackgroundAllowed(context);
+      if (!mounted) return;
       call.start(mx.session!, roomId: widget.roomId, mode: mode);
     }
     if (mounted) context.push('/im/call');

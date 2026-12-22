@@ -67,6 +67,7 @@
 3. **macOS 权限**（首次使用相关功能时系统会弹窗；也可以在“系统设置 → 隐私与安全性”里手动添加 `.venv/bin/python`）：
    | 权限 | 用于 |
    |---|---|
+   | **本地网络（Local Network）** | **必需**：连接 Ubuntu 上的 Matrix / LiveKit / 模型网关。macOS 15+ 不授予时日志里是 `No route to host`（通过 SSH 手动运行不受限制，所以手动测试正常而 launchd 服务连不上）。授予后执行 `launchctl kickstart -k gui/$(id -u)/io.synneu.macbot.text`（voice 同理）重启 |
    | 自动化（Automation） | AppleScript 控制其他应用、`quit_app`、`list_apps` |
    | 辅助功能（Accessibility） | System Events 输入文字和按键 |
    | 屏幕录制（Screen Recording） | `screenshot` |

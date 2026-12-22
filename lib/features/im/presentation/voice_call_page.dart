@@ -1,8 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/voice_call_service.dart';
 import 'im_provider.dart';
@@ -27,6 +30,81 @@ Future<CallMode?> pickCallMode(BuildContext context) {
       ),
     ),
   );
+}
+
+/// 后台运行（省电策略）：锁屏后通话不中断需要的两项设置。
+/// 第一次通话前自动提示一次；之后可从通话页右上角的电池图标再次打开（[force]）。
+Future<void> ensureBackgroundAllowed(BuildContext context, {bool force = false}) async {
+  if (defaultTargetPlatform != TargetPlatform.android) return;
+  const ch = MethodChannel('io.synneu/audio_route');
+  const prefKey = 'im.background_prompted';
+  Future<Map<Object?, Object?>> status() async =>
+      await ch.invokeMapMethod<Object?, Object?>('backgroundStatus') ?? const {};
+  try {
+    var st = await status();
+    final prefs = await SharedPreferences.getInstance();
+    final ignoring = st['ignoringBatteryOptimizations'] == true;
+    final vendor = st['hasVendorAutoStart'] == true;
+    if (!force && (prefs.getBool(prefKey) ?? false)) return;
+    if (!force && ignoring && !vendor) return;
+    await prefs.setBool(prefKey, true);
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) {
+          final ok = st['ignoringBatteryOptimizations'] == true;
+          return AlertDialog(
+            title: const Text('锁屏后保持通话'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('手机的省电策略可能在锁屏后暂停 App，导致通话中断。建议完成下面的设置（只需一次）：'),
+                const SizedBox(height: 12),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(ok ? Icons.check_circle : Icons.battery_alert, color: ok ? Colors.green : null),
+                  title: const Text('1. 允许后台运行'),
+                  subtitle: Text(ok ? '已允许' : '系统会弹窗，点“允许”'),
+                  onTap: ok
+                      ? null
+                      : () async {
+                          await ch.invokeMethod('requestIgnoreBatteryOptimizations');
+                          // 等用户在系统对话框里操作完回来再刷新状态
+                          await Future<void>.delayed(const Duration(seconds: 1));
+                          for (var i = 0; i < 20 && ctx.mounted; i++) {
+                            await Future<void>.delayed(const Duration(milliseconds: 500));
+                            st = await status();
+                            if (st['ignoringBatteryOptimizations'] == true) break;
+                          }
+                          if (ctx.mounted) setState(() {});
+                        },
+                ),
+                if (st['hasVendorAutoStart'] == true)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.settings_power),
+                    title: const Text('2. 打开自启动 / 省电策略选“无限制”'),
+                    subtitle: const Text('跳到系统设置页，找到 Synneu 手动打开（这一项系统不提供申请接口）'),
+                    onTap: () => ch.invokeMethod('openAutoStartSettings'),
+                  ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.app_settings_alt),
+                  title: Text('${st['hasVendorAutoStart'] == true ? '3' : '2'}. 应用详情（耗电 / 后台限制）'),
+                  onTap: () => ch.invokeMethod('openAppDetails'),
+                ),
+              ],
+            ),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('完成'))],
+          );
+        },
+      ),
+    );
+  } catch (e) {
+    debugPrint('background policy: $e');
+  }
 }
 
 /// 通话页面：显示 AI 状态（聆听/思考/说话）、实时字幕、静音/外放/挂断。
@@ -82,7 +160,17 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
         if (didPop) call.reset();
       },
       child: Scaffold(
-        appBar: AppBar(title: Text('语音通话 · ${call.mode.label}')),
+        appBar: AppBar(
+          title: Text('语音通话 · ${call.mode.label}'),
+          actions: [
+            if (defaultTargetPlatform == TargetPlatform.android)
+              IconButton(
+                icon: const Icon(Icons.battery_saver_outlined),
+                tooltip: '锁屏后保持通话（省电设置）',
+                onPressed: () => ensureBackgroundAllowed(context, force: true),
+              ),
+          ],
+        ),
         body: SafeArea(
           child: Column(
             children: [

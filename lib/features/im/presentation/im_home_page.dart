@@ -199,7 +199,8 @@ class _RoomListView extends ConsumerWidget {
     try {
       // 通话记录写入与语音助手的私聊房间
       final mode = await pickCallMode(context);
-      if (mode == null) return;
+      if (mode == null || !context.mounted) return;
+      await ensureBackgroundAllowed(context);
       final roomId = await mx.openDirectChat(mx.normalizeUserId('voice'));
       ref.read(voiceCallServiceProvider).start(mx.session!, roomId: roomId, mode: mode);
       if (context.mounted) context.push('/im/call');

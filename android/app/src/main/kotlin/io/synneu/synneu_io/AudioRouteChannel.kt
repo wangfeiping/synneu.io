@@ -27,7 +27,7 @@ import io.flutter.plugin.common.MethodChannel
  * 但音乐类应用照常能用。选它时把音频模式切回 MODE_NORMAL：Android 在非通话模式下会把语音流送到 A2DP，
  * 麦克风用手机自带的（硬件回声消除关闭，戴耳机时没有回声问题；WebRTC 的软件回声消除仍然开着）。
  */
-class AudioRouteChannel(context: Context, messenger: BinaryMessenger) : MethodChannel.MethodCallHandler {
+class AudioRouteChannel(private val context: Context, messenger: BinaryMessenger) : MethodChannel.MethodCallHandler {
     private val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val channel = MethodChannel(messenger, "io.synneu/audio_route")
     private val main = Handler(Looper.getMainLooper())
@@ -41,9 +41,11 @@ class AudioRouteChannel(context: Context, messenger: BinaryMessenger) : MethodCh
     init {
         channel.setMethodCallHandler(this)
         am.registerAudioDeviceCallback(deviceCallback, main)
+        CallService.onHangup = { main.post { channel.invokeMethod("hangup", null) } }
     }
 
     fun dispose() {
+        CallService.onHangup = null
         am.unregisterAudioDeviceCallback(deviceCallback)
         channel.setMethodCallHandler(null)
     }
@@ -60,6 +62,25 @@ class AudioRouteChannel(context: Context, messenger: BinaryMessenger) : MethodCh
                 "outputs" -> result.success(outputs())
                 "select" -> result.success(select(call.arguments as String))
                 "current" -> result.success(current())
+                // 通话前台服务（锁屏保活），见 CallService
+                "startCallService" -> {
+                    CallService.start(context, call.argument<String>("title") ?: "语音通话中",
+                        call.argument<String>("text") ?: "点按返回通话")
+                    result.success(null)
+                }
+                // 后台运行（省电策略），见 BackgroundPolicy
+                "backgroundStatus" -> result.success(mapOf(
+                    "ignoringBatteryOptimizations" to BackgroundPolicy.isIgnoringBatteryOptimizations(context),
+                    "hasVendorAutoStart" to BackgroundPolicy.hasVendorAutoStart(),
+                    "vendor" to BackgroundPolicy.vendor,
+                ))
+                "requestIgnoreBatteryOptimizations" -> result.success(BackgroundPolicy.requestIgnoreBatteryOptimizations(context))
+                "openAutoStartSettings" -> result.success(BackgroundPolicy.openAutoStartSettings(context))
+                "openAppDetails" -> result.success(BackgroundPolicy.openAppDetails(context))
+                "stopCallService" -> {
+                    CallService.stop(context)
+                    result.success(null)
+                }
                 "reset" -> {
                     wanted = null
                     if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()

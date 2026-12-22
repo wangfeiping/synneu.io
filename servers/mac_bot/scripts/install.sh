@@ -27,7 +27,7 @@ if ! command -v uv >/dev/null; then
   export PATH="$HOME/.local/bin:$PATH"
 fi
 echo "▶ 创建虚拟环境并安装依赖"
-uv venv -q -p 3.12 .venv
+uv venv -q --allow-existing -p 3.12 .venv   # 重复运行（更新）时沿用已有环境
 VIRTUAL_ENV=$DIR/.venv uv pip install -q -r requirements.txt
 .venv/bin/python voice_agent.py download-files >/dev/null 2>&1 || true
 
