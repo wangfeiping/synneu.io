@@ -34,7 +34,7 @@ SPEECH_BASE_URL = os.environ.get("SPEECH_BASE_URL", "http://127.0.0.1:8091/v1")
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen3.5:9b")
 TTS_VOICE = os.environ.get("TTS_VOICE", "")  # 空 = speech 服务的默认说话人
-HS = os.environ.get("HOMESERVER_URL", "http://127.0.0.1:8008").rstrip("/")
+HS = os.environ.get("HOMESERVER_URL", "http://127.0.0.1:50000").rstrip("/")
 MX_USER = os.environ.get("MATRIX_USER", "")
 MX_PASSWORD = os.environ.get("MATRIX_PASSWORD", "")
 STATE_DIR = Path(os.environ.get("STATE_DIR", "/state"))
@@ -119,7 +119,7 @@ async def on_request(req: JobRequest) -> None:
     await req.accept(identity=MX_USER or "voice-ai", name="语音助手")
 
 
-server = AgentServer(setup_fnc=prewarm, num_idle_processes=1)
+server = AgentServer(setup_fnc=prewarm, num_idle_processes=1, port=int(os.environ.get("AGENT_HTTP_PORT", "50007")))
 
 
 @server.rtc_session(agent_name=AGENT_NAME, on_request=on_request)

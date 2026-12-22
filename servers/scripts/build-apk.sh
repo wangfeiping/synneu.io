@@ -2,11 +2,21 @@
 # 构建安卓 APK（arm64），把 servers/.env 里的默认测试账号内置进 App（登录页一键登录）。
 #   ./servers/scripts/build-apk.sh            # 内置测试账号
 #   NO_TEST_ACCOUNT=1 ./servers/scripts/build-apk.sh
+# App 默认连接的服务器：环境变量 SYNNEU_SERVER_HOST（IPv4 / IPv6 / 域名），未设置时用 .env 的 PUBLIC_HOST。
+# 端口固定：50000（Matrix）/ 50001（令牌服务），见 servers/README.md“端口”。
+#   SYNNEU_SERVER_HOST=2400:2411:9eec:5900:31c:5294:3edd:546d ./servers/scripts/build-apk.sh
 # 产物：build/app/outputs/flutter-apk/app-arm64-v8a-release.apk 和同目录的 synneu-android-arm64.zip
 # 注意：内置的密码可以从 APK 里提取出来，这种 APK 只适合发给自己或测试人员。
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
+server_host=${SYNNEU_SERVER_HOST:-}
+mx_port=50000; auth_port=50001
 set -a; source "$root/servers/.env"; set +a
+server_host=${server_host:-$PUBLIC_HOST}
+server_host=${server_host#[}; server_host=${server_host%]}
+# IPv6 地址在 URL 里要加方括号
+if [[ $server_host == *:* ]]; then url_host="[$server_host]"; else url_host=$server_host; fi
+echo "App 默认服务器：http://$url_host:$mx_port（令牌服务 :$auth_port）"
 
 export PATH="${FLUTTER_HOME:-$HOME/development/flutter-3.38}/bin:$PATH"
 export JAVA_HOME="${JAVA_HOME:-$HOME/.local/share/jdk/jdk-17.0.21.1+2}"
@@ -14,6 +24,7 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 
 # 构建标识（版本号 + 时间），显示在 App“私有通信网络”页右上角菜单里，用来确认手机上装的是哪个包
 defines=(--dart-define="SYNNEU_BUILD=$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}') $(date '+%m-%d %H:%M')")
+defines+=(--dart-define="SYNNEU_HOMESERVER=http://$url_host:$mx_port" --dart-define="SYNNEU_RTC_AUTH=http://$url_host:$auth_port")
 if [[ -z ${NO_TEST_ACCOUNT:-} ]]; then
   defines+=(--dart-define="SYNNEU_TEST_USER=$TEST_USER" --dart-define="SYNNEU_TEST_PASSWORD=$TEST_PASSWORD")
 fi

@@ -40,14 +40,14 @@ services:
     volumes:
       - ./data/synapse:/data
     ports:
-      - "8008:8008"          # Client-Server API（手机 App 直连，暂为 HTTP）
+      - "50000:8008"         # Client-Server API（手机 App 直连，暂为 HTTP）。对外端口统一 50000–50100，见 README“端口”
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8008/health"]
       interval: 10s
       retries: 30
 
   # 桌面浏览器客户端（可选）。注意：Element Web 的加密模块需要“安全上下文”，
-  # 在 HTTPS 配好之前只能通过 http://localhost:8088 访问（本机或 ssh -L 隧道）。
+  # 在 HTTPS 配好之前只能通过 http://localhost:50005 访问（本机或 ssh -L 隧道）。
   element:
     image: vectorim/element-web:v1.12.38
     restart: unless-stopped
@@ -55,13 +55,13 @@ services:
     volumes:
       - ./element/config.json:/app/config.json:ro
     ports:
-      - "8088:80"
+      - "50005:80"
 
   # ── 实时音视频 ───────────────────────────────────────────────────
   livekit:
     image: livekit/livekit-server:v1.14.1
     restart: unless-stopped
-    network_mode: host       # 7880 信令 / 7881 TCP / 50000-50100 UDP
+    network_mode: host       # 50002 信令 / 50003 ICE-TCP / UDP 50000-50100
     command: ["--config", "/etc/livekit.yaml"]
     volumes:
       - ./livekit/livekit.yaml:/etc/livekit.yaml:ro
@@ -75,21 +75,22 @@ services:
       HOMESERVER_URL: http://synapse:8008
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
-      LIVEKIT_PUBLIC_URL: ws://${PUBLIC_HOST}:7880
+      LIVEKIT_PUBLIC_URL: ws://${PUBLIC_HOST}:50002
+      LIVEKIT_PORT: "50002"
       # 语音 AI 列表：agent_name=Matrix 账号。房间里有哪个 AI 账号就派发哪个，都没有时用第一个
       VOICE_AGENTS: "voice-ai=@${VOICE_BOT_USER}:${SERVER_NAME},mac-ai=@${MAC_BOT_USER}:${SERVER_NAME}"
       # 真全双工（profile duplex）：duplex-agent 跑在宿主机网络上
-      DUPLEX_AGENT_URL: ${DUPLEX_AGENT_URL:-http://host.docker.internal:8094}
+      DUPLEX_AGENT_URL: ${DUPLEX_AGENT_URL:-http://host.docker.internal:50006}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "8090:8090"
+      - "50001:8090"
 
   # 模型网关：带令牌把 Ollama（LLM）和 speech（STT/TTS）开放给局域网，供 Mac mini 上的 mac_bot 使用
   model-gateway:
     image: nginx:1.29-alpine
     restart: unless-stopped
-    network_mode: host       # 需要访问宿主机 127.0.0.1 上的 Ollama / speech；监听 8092
+    network_mode: host       # 需要访问宿主机 127.0.0.1 上的 Ollama / speech；监听 50004
     environment:
       MODEL_GATEWAY_TOKEN: ${MODEL_GATEWAY_TOKEN}
     volumes:
@@ -119,14 +120,15 @@ services:
     network_mode: host
     depends_on: [livekit, speech]
     environment:
-      LIVEKIT_URL: ws://127.0.0.1:7880
+      LIVEKIT_URL: ws://127.0.0.1:50002
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      AGENT_HTTP_PORT: "50007"   # LiveKit Agents 健康检查（默认 8081）
       AGENT_NAME: voice-ai
       SPEECH_BASE_URL: http://127.0.0.1:8091/v1
       LLM_BASE_URL: http://127.0.0.1:11434/v1
       LLM_MODEL: ${VOICE_LLM_MODEL:-qwen3.5:9b}
-      HOMESERVER_URL: http://127.0.0.1:8008
+      HOMESERVER_URL: http://127.0.0.1:50000
       MATRIX_USER: "@${VOICE_BOT_USER}:${SERVER_NAME}"
       MATRIX_PASSWORD: ${VOICE_BOT_PASSWORD}
       STATE_DIR: /state
@@ -139,7 +141,7 @@ services:
     network_mode: host
     depends_on: [synapse]
     environment:
-      HOMESERVER_URL: http://127.0.0.1:8008
+      HOMESERVER_URL: http://127.0.0.1:50000
       MATRIX_USER: "@${QWEN_BOT_USER}:${SERVER_NAME}"
       MATRIX_PASSWORD: ${QWEN_BOT_PASSWORD}
       BACKEND: openai
@@ -160,7 +162,7 @@ services:
     network_mode: host
     depends_on: [synapse]
     environment:
-      HOMESERVER_URL: http://127.0.0.1:8008
+      HOMESERVER_URL: http://127.0.0.1:50000
       MATRIX_USER: "@${CLAUDE_BOT_USER}:${SERVER_NAME}"
       MATRIX_PASSWORD: ${CLAUDE_BOT_PASSWORD}
       BACKEND: anthropic
@@ -193,18 +195,18 @@ services:
     profiles: [duplex]
     build: ./duplex-ai/agent
     restart: unless-stopped
-    network_mode: host          # 监听 8094（rtc-auth 调用，需要密钥）
+    network_mode: host          # 监听 50006（rtc-auth 调用，需要密钥）
     depends_on: [livekit, omni, speech]
     environment:
-      LIVEKIT_URL: ws://127.0.0.1:7880
+      LIVEKIT_URL: ws://127.0.0.1:50002
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
       OMNI_WS_URL: ws://127.0.0.1:9060/backend
       SPEECH_BASE_URL: http://127.0.0.1:8091/v1
-      HOMESERVER_URL: http://127.0.0.1:8008
+      HOMESERVER_URL: http://127.0.0.1:50000
       MATRIX_USER: "@${VOICE_BOT_USER}:${SERVER_NAME}"
       MATRIX_PASSWORD: ${VOICE_BOT_PASSWORD}
       STATE_DIR: /state
-      PORT: "8094"
+      PORT: "50006"
     volumes:
       - ./data/duplex-agent:/state

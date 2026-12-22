@@ -50,7 +50,7 @@ if [[ ! -f data/synapse/homeserver.yaml ]]; then
   cat > data/synapse/homeserver.yaml <<EOF
 # 由 scripts/init.sh 生成。私有网络：关闭联邦、关闭开放注册。
 server_name: "${SERVER_NAME}"
-public_baseurl: "http://${PUBLIC_HOST}:8008/"
+public_baseurl: "http://${PUBLIC_HOST}:50000/"
 pid_file: /data/homeserver.pid
 report_stats: false
 
@@ -112,10 +112,10 @@ if [[ ! -f livekit/livekit.yaml ]]; then
   echo "▶ 生成 livekit/livekit.yaml"
   cat > livekit/livekit.yaml <<EOF
 # 由 scripts/init.sh 生成
-port: 7880
+port: 50002
 bind_addresses: ["0.0.0.0"]
 rtc:
-  tcp_port: 7881
+  tcp_port: 50003   # ICE/TCP 备用通道（UDP 不通时用），放在对外统一的 50000–50100 段
   port_range_start: 50000
   port_range_end: 50100
   use_external_ip: false
@@ -134,7 +134,7 @@ if [[ ! -f element/config.json ]]; then
   cat > element/config.json <<EOF
 {
   "default_server_config": {
-    "m.homeserver": { "base_url": "http://${PUBLIC_HOST}:8008", "server_name": "${SERVER_NAME}" }
+    "m.homeserver": { "base_url": "http://${PUBLIC_HOST}:50000", "server_name": "${SERVER_NAME}" }
   },
   "disable_custom_urls": false,
   "disable_guests": true,

@@ -139,7 +139,7 @@ async def on_request(req: JobRequest) -> None:
 
 
 # port：worker 的本地健康检查 HTTP 端口
-server = AgentServer(setup_fnc=prewarm, num_idle_processes=1, port=int(os.environ.get("AGENT_HTTP_PORT", "8082")))
+server = AgentServer(setup_fnc=prewarm, num_idle_processes=1, port=int(os.environ.get("AGENT_HTTP_PORT", "50008")))
 
 
 @server.rtc_session(agent_name=AGENT_NAME, on_request=on_request)

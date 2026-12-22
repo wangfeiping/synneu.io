@@ -29,9 +29,9 @@ ap.add_argument("--question", default="你好，请问一加一等于几？")
 ap.add_argument("--skip-text", action="store_true")
 args = ap.parse_args()
 
-HS = f"http://{args.host}:8008"
-AUTH = f"http://{args.host}:8090"
-SPEECH = f"http://{args.host}:8091"
+HS = f"http://{args.host}:50000"
+AUTH = f"http://{args.host}:50001"
+SPEECH = "http://127.0.0.1:8091"  # speech 只监听本机，测试脚本在服务器上运行
 QWEN = f"@qwen:{args.server_name}"
 
 
@@ -124,7 +124,7 @@ async def voice_test(c, h, room_id):
         if track.kind == rtc.TrackKind.KIND_AUDIO:
             asyncio.ensure_future(record(track))
 
-    await room.connect(info["url"].replace("192.168.3.7", args.host) if args.host != "192.168.3.7" else info["url"],
+    await room.connect(info["url"],
                        info["token"])
     ok("已连接 LiveKit")
     for p in room.remote_participants.values():

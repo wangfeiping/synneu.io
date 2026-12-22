@@ -18,9 +18,10 @@ final voiceCallServiceProvider = ChangeNotifierProvider<VoiceCallService>((ref) 
   return svc;
 });
 
-/// 服务器默认地址（servers/ 部署在局域网中的那台机器）
-const defaultHomeserver = 'http://192.168.3.7:8008';
-const defaultRtcAuth = 'http://192.168.3.7:8090';
+/// 服务器默认地址：打包时由 servers/scripts/build-apk.sh 根据环境变量 SYNNEU_SERVER_HOST 注入
+/// （IPv4、IPv6 或域名），未注入时用局域网地址。登录页可以手动修改。
+const defaultHomeserver = String.fromEnvironment('SYNNEU_HOMESERVER', defaultValue: 'http://192.168.3.7:50000');
+const defaultRtcAuth = String.fromEnvironment('SYNNEU_RTC_AUTH', defaultValue: 'http://192.168.3.7:50001');
 
 /// 默认测试账号：构建时用 --dart-define 注入（见 servers/README.md），不写进代码仓库。
 /// 未注入时登录页不显示“使用测试账号”。

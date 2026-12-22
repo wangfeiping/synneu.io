@@ -7,7 +7,8 @@ map $http_authorization $gateway_ok {
 }
 
 server {
-    listen 8092;
+    listen 50004;
+    listen [::]:50004;
     client_max_body_size 50m;
 
     # 流式输出（LLM token 流 / TTS 音频流）不缓冲

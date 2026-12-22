@@ -39,19 +39,19 @@ from pydantic import BaseModel
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("duplex-agent")
 
-LK_URL = os.environ.get("LIVEKIT_URL", "ws://127.0.0.1:7880")
+LK_URL = os.environ.get("LIVEKIT_URL", "ws://127.0.0.1:50002")
 LK_KEY = os.environ["LIVEKIT_API_KEY"]
 LK_SECRET = os.environ["LIVEKIT_API_SECRET"]
 # 调用 /v1/join 需要的共享密钥（rtc-auth 也配置同一个值）
 JOIN_SECRET = os.environ.get("DUPLEX_JOIN_SECRET") or LK_SECRET
 OMNI_WS = os.environ.get("OMNI_WS_URL", "ws://127.0.0.1:9060/backend")
 SPEECH_URL = os.environ.get("SPEECH_BASE_URL", "http://127.0.0.1:8091/v1").rstrip("/")
-HS = os.environ.get("HOMESERVER_URL", "http://127.0.0.1:8008").rstrip("/")
+HS = os.environ.get("HOMESERVER_URL", "http://127.0.0.1:50000").rstrip("/")
 MX_USER = os.environ.get("MATRIX_USER", "")
 MX_PASSWORD = os.environ.get("MATRIX_PASSWORD", "")
 STATE_DIR = Path(os.environ.get("STATE_DIR", "/state"))
 SYSTEM_PROMPT = os.environ.get("DUPLEX_SYSTEM_PROMPT", "")  # 留空用模型默认提示词
-PORT = int(os.environ.get("PORT", "8094"))
+PORT = int(os.environ.get("PORT", "50006"))
 IDENTITY = MX_USER or "duplex-ai"
 
 IN_RATE = 16000    # 模型输入

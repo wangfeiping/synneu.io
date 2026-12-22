@@ -25,8 +25,8 @@ ap.add_argument("--host", default="192.168.3.7")
 ap.add_argument("--speech", default="http://127.0.0.1:8091/v1", help="用来合成提问、转写回答的 speech 服务")
 args = ap.parse_args()
 
-HS = f"http://{args.host}:8008"
-AUTH = f"http://{args.host}:8090"
+HS = f"http://{args.host}:50000"
+AUTH = f"http://{args.host}:50001"
 RATE = 24000
 QUESTIONS = ["你好，请用一句话介绍一下北京。", "你能给我讲个简短的笑话吗？"]
 
@@ -181,7 +181,7 @@ async def main():
         ok(f"Matrix 通话记录 {len(notes)} 条")
 
         for _ in range(20):
-            if not (await c.get(f"http://{args.host}:8094/health")).json().get("busy"):
+            if not (await c.get("http://127.0.0.1:50006/health")).json().get("busy"):
                 break
             await asyncio.sleep(1)
         ok("挂断后 duplex-agent 已空闲")

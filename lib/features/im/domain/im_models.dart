@@ -2,10 +2,10 @@
 
 /// 登录会话：保存到本地，App 重启后自动恢复。
 class ImSession {
-  /// Matrix homeserver，如 http://192.168.3.7:8008
+  /// Matrix homeserver，如 http://192.168.3.7:50000
   final String homeserver;
 
-  /// rtc-auth 服务（Matrix 账号换 LiveKit 令牌），如 http://192.168.3.7:8090
+  /// rtc-auth 服务（Matrix 账号换 LiveKit 令牌），如 http://192.168.3.7:50001
   final String rtcAuthUrl;
   final String userId;
   final String accessToken;

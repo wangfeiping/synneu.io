@@ -13,7 +13,7 @@ my_pass=${2:-}
 register() { # user password admin(yes/no)
   local flag=--no-admin; [[ $3 == yes ]] && flag=--admin
   if out=$(docker compose exec -T synapse register_new_matrix_user \
-      -u "$1" -p "$2" $flag -k "$SYNAPSE_REGISTRATION_SECRET" http://localhost:8008 2>&1); then
+      -u "$1" -p "$2" $flag -k "$SYNAPSE_REGISTRATION_SECRET" http://localhost:50000 2>&1); then
     echo "  ✔ @$1:$SERVER_NAME"
   elif grep -q "User ID already taken" <<<"$out"; then
     echo "  · @$1:$SERVER_NAME 已存在"
@@ -23,7 +23,7 @@ register() { # user password admin(yes/no)
 }
 
 echo "▶ 等待 Synapse 就绪"
-for _ in $(seq 60); do curl -fsS http://localhost:8008/health >/dev/null 2>&1 && break; sleep 2; done
+for _ in $(seq 60); do curl -fsS http://localhost:50000/health >/dev/null 2>&1 && break; sleep 2; done
 
 if [[ -n $me && -z $my_pass ]]; then
   read -rsp "设置 @$me:$SERVER_NAME 的密码: " my_pass; echo
@@ -38,7 +38,7 @@ register "$MAC_BOT_USER" "$MAC_BOT_PASSWORD" no
 
 echo "▶ 重启 AI 服务以完成登录"
 docker compose restart qwen-bot voice-agent >/dev/null
-echo "✔ 完成。App 服务器 http://$PUBLIC_HOST:8008"
+echo "✔ 完成。App 服务器 http://$PUBLIC_HOST:50000"
 echo "  测试账号（管理员）：$TEST_USER / $TEST_PASSWORD"
 [[ -n $me ]] && echo "  你的账号：$me"
 true

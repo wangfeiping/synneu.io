@@ -5,13 +5,13 @@
 
 ```
  Android App (synneu)                       max395 (docker compose)
- ┌─────────────────────┐   HTTP :8008   ┌──────────────┐   ┌──────────┐
+ ┌─────────────────────┐   HTTP :50000  ┌──────────────┐   ┌──────────┐
  │ 私有通信网络         │ ─────────────▶ │ Synapse      │──▶│ Postgres │
  │  · 会话列表/聊天     │                │ (Matrix)     │   └──────────┘
  │  · 语音通话          │                └──────┬───────┘
  └──┬──────────────┬───┘                       │ 同步 / 发消息
-    │ HTTP :8090   │ WebRTC                     ▼
-    │ (取令牌)     │ :7880 / :7881 / UDP 50000-50100
+    │ HTTP :50001  │ WebRTC                     ▼
+    │ (取令牌)     │ :50002 / :50003 / UDP 50000-50100
     ▼              ▼                     ┌──────────────┐   ┌───────────────┐
  ┌──────────┐  ┌──────────────┐         │ qwen-bot      │──▶│ Ollama (宿主机) │
  │ rtc-auth │  │ LiveKit SFU  │◀────────│ @qwen         │   │ qwen3.5:9b     │
@@ -44,17 +44,17 @@
 
 | 服务 | 端口 | 说明 |
 |---|---|---|
-| synapse + postgres | 8008 | Matrix homeserver。关闭联邦、关闭开放注册 |
-| livekit | 7880 / 7881 TCP / 50000–50100 UDP | WebRTC SFU，host 网络 |
-| rtc-auth | 8090 | Matrix access token → LiveKit 令牌（作用同 lk-jwt-service） |
+| synapse + postgres | 50000 | Matrix homeserver。关闭联邦、关闭开放注册 |
+| livekit | 50002 信令 / 50003 ICE-TCP / UDP 50000–50100 | WebRTC SFU，host 网络 |
+| rtc-auth | 50001 | Matrix access token → LiveKit 令牌（作用同 lk-jwt-service） |
 | speech | 127.0.0.1:8091 | OpenAI 兼容 `/v1/audio/transcriptions`、`/v1/audio/speech`（sherpa-onnx CPU） |
 | voice-agent | — | LiveKit Agents：Silero VAD → SenseVoice → qwen3.5 → Kokoro，支持打断 |
 | qwen-bot | — | Matrix 文字 AI，流式输出（编辑消息） |
 | claude-bot | — | profile `claude` |
-| element | 8088 | profile `web`，桌面浏览器客户端（可选，见下文“限制”） |
-| model-gateway | 8092 | nginx 加令牌鉴权，把 Ollama 和 speech 开放给局域网（给 mac_bot 用） |
+| element | 50005 | profile `web`，桌面浏览器客户端（可选，见下文“限制”） |
+| model-gateway | 50004 | nginx 加令牌鉴权，把 Ollama 和 speech 开放给局域网（给 mac_bot 用） |
 | omni | 127.0.0.1:9060 | profile `duplex`：真全双工语音模型 MiniCPM-o 4.5（llama.cpp-omni，AMD GPU） |
-| duplex-agent | 8094 | profile `duplex`：把 LiveKit 通话桥接到 omni，rtc-auth 调用（需密钥） |
+| duplex-agent | 50006 | profile `duplex`：把 LiveKit 通话桥接到 omni，rtc-auth 调用（需密钥） |
 
 ## 部署
 
@@ -92,6 +92,33 @@ python scripts/e2e_test.py --user <用户名> --password <密码>
 | 其中：TTS 首包 | 约 0.28 s（Kokoro，CPU） |
 | 打断 | AI 说话时用户开口，AI 立即停止（记录里标“被打断”） |
 
+### 端口与公网访问（IPv6）
+
+局域网和公网用同一套端口，都在 **50000–50100**（TCP 和 UDP 各一段），路由器 / 防火墙只需放行这一段。
+
+| 端口 | 服务 |
+|---|---|
+| TCP 50000 | Matrix（文字、登录） |
+| TCP 50001 | rtc-auth（通话令牌） |
+| TCP 50002 | LiveKit 信令 |
+| TCP 50003 | LiveKit ICE/TCP 备用通道（UDP 不通时用） |
+| TCP 50004 | model-gateway（mac_bot 用，需令牌） |
+| TCP 50005 | Element Web（profile `web`） |
+| TCP 50006 | duplex-agent（rtc-auth 调用，需密钥） |
+| TCP 50007 | voice-agent 健康检查 |
+| TCP 50008 | mac_bot 语音健康检查（在 Mac mini 上） |
+| UDP 50000–50100 | LiveKit 媒体 |
+
+只在本机 127.0.0.1 监听、不对外的：speech 8091、omni 9060、Ollama 11434。容器内部端口（synapse 8008、rtc-auth 8090）不占用宿主机端口。
+
+- 路由器（SoftBank）的 IPv6 过滤：方向 WAN→LAN、动作许可、目的地址填本机 IPv6，TCP 和 UDP 各一条 50000–50100。
+- App 默认服务器在打包时决定：环境变量 `SYNNEU_SERVER_HOST`（IPv4 / IPv6 / 域名，本机已写进 `~/.profile`，值为公网 IPv6），
+  未设置时用 `.env` 的 `PUBLIC_HOST`。`./scripts/build-apk.sh` 会给 IPv6 加方括号，生成 `http://[IPv6]:50000` 和 `:50001`。
+- rtc-auth 返回的 LiveKit 地址跟随 App 访问它时用的主机名（局域网 IP、公网 IPv6、域名都适用）。
+- 公网 IPv4（SoftBank，IPv4 over IPv6）实测外部连接全部被拒，目前只能走 IPv6。
+- 运营商分配的 IPv6 前缀可能会变；变了要改 `SYNNEU_SERVER_HOST` 重新打包，并更新路由器规则。长期方案是域名 + HTTPS。
+- 测试：`python scripts/e2e_test.py --host 192.168.3.7 ...` 或 `--host "[IPv6]" ...`
+
 ### 真全双工语音（可选）
 
 通话有两种模式，App 里点电话图标时选择：
@@ -122,11 +149,11 @@ python scripts/e2e_duplex_test.py --user test --password <密码>
 ### 手机连接
 
 1. 手机和服务器在同一局域网（当前服务器地址 `192.168.3.7`，**建议在路由器上做 DHCP 固定**）。
-2. App 首页右上角“私有通信网络”图标 → 点“使用测试账号（test）登录”，或输入自己的账号（服务器地址默认 `http://192.168.3.7:8008`，令牌服务默认 `http://192.168.3.7:8090`）。
+2. App 首页右上角“私有通信网络”图标 → 点“使用测试账号（test）登录”，或输入自己的账号（服务器地址默认 `http://192.168.3.7:50000`，令牌服务默认 `http://192.168.3.7:50001`；打包时设了 `SYNNEU_SERVER_HOST` 则是那个地址）。
 3. 右下角按钮 → 和千问聊天；右上角电话图标 → 选择“标准语音”或“真全双工（实验）”后和语音助手通话。
-4. 如果手机连不上，检查服务器防火墙是否放行 TCP 8008、8090、7880、7881（mac_bot 还需要 8092）和 UDP 50000–50100：
+4. 如果手机连不上，检查服务器防火墙是否放行 TCP 和 UDP 50000–50100：
    ```bash
-   sudo ufw allow 8008,8090,8092,7880,7881/tcp && sudo ufw allow 50000:50100/udp
+   sudo ufw allow 50000:50100/tcp && sudo ufw allow 50000:50100/udp
    ```
 
 ## 调优
@@ -142,7 +169,7 @@ python scripts/e2e_duplex_test.py --user test --password <密码>
 
 - **没有 HTTPS**：所有流量是局域网明文 HTTP/WS（WebRTC 媒体本身有 DTLS-SRTP 加密）。所以：
   - 目前只支持 **Android**（App 里加了 `network_security_config` 允许明文）；iOS 要等 HTTPS 配好；
-  - Element Web 的加密模块需要安全上下文，只能在 `http://localhost:8088` 使用（本机或 `ssh -L 8088:localhost:8088`）。
+  - Element Web 的加密模块需要安全上下文，只能在 `http://localhost:50005` 使用（本机或 `ssh -L 50005:localhost:50005`）。
 - **不开端到端加密（E2EE）**：新房间默认不加密，bot 和 App 都不处理 Olm/Megolm。服务器在自己手里，链路靠局域网或 VPN 保护。
 - **只能局域网访问**：外网访问要等组网（Headscale/Tailscale）或 HTTPS 配好。
 - **没有推送通知**：App 在前台时同步消息。

@@ -28,7 +28,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("ai-bot")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-HS = os.environ.get("HOMESERVER_URL", "http://127.0.0.1:8008").rstrip("/")
+HS = os.environ.get("HOMESERVER_URL", "http://127.0.0.1:50000").rstrip("/")
 USER = os.environ["MATRIX_USER"]
 PASSWORD = os.environ.get("MATRIX_PASSWORD", "")
 BACKEND = os.environ.get("BACKEND", "openai")

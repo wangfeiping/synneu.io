@@ -12,7 +12,7 @@
                                           │      AppleScript / 截图 / 系统状态   │
                                           └──────────────┬───────────────────┘
                                                          │ HTTP + 令牌
-                                          Ubuntu:8092 model-gateway
+                                          Ubuntu:50004 model-gateway
                                             ├─ /v1/chat/completions → Ollama（qwen3.5、qwen3-vl）
                                             └─ /v1/audio/*          → speech（SenseVoice / Kokoro）
 ```
@@ -49,11 +49,11 @@
    ```bash
    cd servers
    ./scripts/init.sh                      # 生成 MAC_BOT_PASSWORD、MODEL_GATEWAY_TOKEN
-   docker compose up -d                   # 包含 model-gateway（8092）
+   docker compose up -d                   # 包含 model-gateway（50004）
    ./scripts/create-users.sh <你的用户名>  # 创建 @mac 账号
    grep -E 'MAC_BOT_PASSWORD|MODEL_GATEWAY_TOKEN|LIVEKIT_API' .env   # 下一步要用
    ```
-   防火墙需要放行 8092/tcp（Mac 访问网关）。
+   防火墙需要放行 TCP 50000–50100（Mac 访问 Matrix、LiveKit 和网关）。
 
 2. **Mac 上**：把 `servers/mac_bot/` 目录拷贝到 Mac（或 clone 整个仓库），然后：
    ```bash

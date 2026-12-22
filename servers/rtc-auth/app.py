@@ -34,6 +34,11 @@ HS = os.environ.get("HOMESERVER_URL", "http://synapse:8008").rstrip("/")
 LK_KEY = os.environ["LIVEKIT_API_KEY"]
 LK_SECRET = os.environ["LIVEKIT_API_SECRET"]
 LK_PUBLIC_URL = os.environ["LIVEKIT_PUBLIC_URL"]
+LK_PORT = int(os.environ.get("LIVEKIT_PORT", "50002"))
+
+# 返回给 App 的 LiveKit 地址跟随 App 访问本服务时用的主机名（局域网 IP、公网 IPv6、域名都适用）；
+# 设为 0 则总是用 LIVEKIT_PUBLIC_URL
+LK_URL_FROM_HOST = os.environ.get("LIVEKIT_URL_FROM_HOST", "1") != "0"
 # 语音 AI 列表 "agent_name=@matrix:user,..."；第一个为默认
 VOICE_AGENTS: dict[str, str] = dict(
     item.split("=", 1) for item in os.environ.get("VOICE_AGENTS", "voice-ai=").split(",") if "=" in item
@@ -69,6 +74,20 @@ async def _mx_get(path: str, token: str) -> httpx.Response:
     return await http.get(f"{HS}{path}", headers={"Authorization": f"Bearer {token}"})
 
 
+def _livekit_url(host_header: str) -> str:
+    """Host 头 → ws://同一主机:LiveKit 端口。IPv6 形如 [2400::1]:50001。"""
+    h = host_header.strip()
+    if not (LK_URL_FROM_HOST and h):
+        return LK_PUBLIC_URL
+    if h.startswith("["):
+        host = h[: h.find("]") + 1] if "]" in h else ""
+    else:
+        host = h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+    if not host or any(c in host for c in "/@?#"):
+        return LK_PUBLIC_URL
+    return f"ws://{host}:{LK_PORT}"
+
+
 def _room_name(prefix: str, key: str) -> str:
     return f"{prefix}_{hashlib.sha256(key.encode()).hexdigest()[:20]}"
 
@@ -79,7 +98,7 @@ async def health():
 
 
 @app.post("/v1/voice/token", response_model=TokenResponse)
-async def voice_token(req: TokenRequest, authorization: str = Header("")):
+async def voice_token(req: TokenRequest, authorization: str = Header(""), host: str = Header("")):
     if not authorization.lower().startswith("bearer "):
         raise HTTPException(401, "missing Matrix access token")
     mx_token = authorization[7:].strip()
@@ -156,5 +175,5 @@ async def voice_token(req: TokenRequest, authorization: str = Header("")):
 
     log.info("token: %s → %s (room_id=%s, mode=%s, agent=%s)", user_id, room, req.room_id, req.mode,
              agent_name if req.agent else None)
-    return TokenResponse(url=LK_PUBLIC_URL, token=token.to_jwt(), room=room, identity=user_id,
+    return TokenResponse(url=_livekit_url(host), token=token.to_jwt(), room=room, identity=user_id,
                          agent=agent_name if req.agent else None)

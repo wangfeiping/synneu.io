@@ -25,9 +25,9 @@ ap.add_argument("--gateway-token", default="", help="测试语音时用来合成
 ap.add_argument("--skip-voice", action="store_true")
 args = ap.parse_args()
 
-HS = f"http://{args.host}:8008"
-AUTH = f"http://{args.host}:8090"
-GW = f"http://{args.host}:8092/v1"
+HS = f"http://{args.host}:50000"
+AUTH = f"http://{args.host}:50001"
+GW = f"http://{args.host}:50004/v1"
 MAC = f"@mac:{args.server_name}"
 TEST_FILE = "/tmp/synneu_mac_test.txt"
 
