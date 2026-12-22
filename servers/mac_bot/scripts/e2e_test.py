@@ -1,6 +1,6 @@
 """mac_bot 端到端测试：用允许的账号和 @mac 私聊，验证工具调用、确认/取消流程和语音通话。
 
-  python scripts/e2e_test.py --user me --password xxx [--host 192.168.3.7] [--skip-voice]
+  python scripts/e2e_test.py --user me --password xxx [--host 192.168.3.7] [--only text|voice]
 
 依赖：pip install livekit httpx numpy（mac_bot 的虚拟环境里已经有）
 测试会在 /tmp 下创建并保留一个 synneu_mac_test.txt。
@@ -22,7 +22,7 @@ ap.add_argument("--password", required=True)
 ap.add_argument("--host", default="192.168.3.7")
 ap.add_argument("--server-name", default="synneu.io")
 ap.add_argument("--gateway-token", default="", help="测试语音时用来合成提问/转写回答（servers/.env 的 MODEL_GATEWAY_TOKEN）")
-ap.add_argument("--skip-voice", action="store_true")
+ap.add_argument("--only", choices=["text", "voice"], help="只跑一部分；两部分互不依赖，可以同时运行")
 ap.add_argument("--zeroclaw", action="store_true", help="mac_bot 使用 BRAIN=zeroclaw：额外测试「停」中断正在执行的命令")
 args = ap.parse_args()
 
@@ -78,8 +78,7 @@ def is_confirm(c):
     return c.get("body", "").startswith("⚠️ 需要确认")
 
 
-async def text_tests(c, h):
-    print("▶ 文字：与 @mac 私聊")
+async def new_room(c, h) -> str:
     r = await c.post(f"{HS}/_matrix/client/v3/createRoom", headers=h,
                      json={"is_direct": True, "invite": [MAC], "preset": "trusted_private_chat"})
     room = r.json()["room_id"]
@@ -91,7 +90,12 @@ async def text_tests(c, h):
     else:
         raise SystemExit("✘ @mac 没有加入房间（mac_bot 没运行？ALLOWED_USERS 里没有你？）")
     ok(f"@mac 已加入 {room}")
-    chat = Chat(c, h, room)
+    return room
+
+
+async def text_tests(c, h):
+    print("▶ 文字：与 @mac 私聊")
+    chat = Chat(c, h, await new_room(c, h))
 
     await chat.say("看看磁盘根分区还剩多少空间")
     new = await chat.wait(lambda c: is_answer(c) or is_confirm(c))
@@ -132,7 +136,6 @@ async def text_tests(c, h):
         await chat.say("停")
         await chat.wait(lambda c: "已中断" in c.get("body", ""), timeout=30)
         ok("发「停」中断了正在执行的命令")
-    return room
 
 
 async def voice_test(c, h, room):
@@ -179,26 +182,36 @@ async def voice_test(c, h, room):
     with wave.open(io.BytesIO(q)) as w:
         await play(np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16))
     start = len(rec)
-    call_started = time.time() * 1000
-    asked_at = call_started
-    await quiet(12)
+    asked_at = time.time() * 1000
 
-    async def confirm_requested():
+    async def bodies(since):
         r = (await c.get(f"{HS}/_matrix/client/v3/rooms/{quote(room)}/messages", headers=h,
-                         params={"dir": "b", "limit": 10})).json()["chunk"]
-        return any(e.get("origin_server_ts", 0) > call_started and e["content"].get("body", "").startswith("⚠️ 需要确认")
-                   for e in r)
+                         params={"dir": "b", "limit": 20})).json()["chunk"]
+        return [e["content"].get("body", "") for e in r if e.get("origin_server_ts", 0) > since and e["sender"] == MAC]
 
+    async def until(since, *prefixes, timeout=45):
+        """一边播放静音一边等 @mac 发出指定开头的消息。"""
+        end = time.time() + timeout
+        while time.time() < end:
+            await quiet(1)
+            for b in await bodies(since):
+                if b.startswith(prefixes):
+                    return b
+        return None
+
+    got = await until(asked_at, "⚠️ 需要确认", "🔧")
     for _ in range(3):
-        if not await confirm_requested():
+        if not (got and got.startswith("⚠️")):
             break
-        call_started = time.time() * 1000
-        print("    （AI 请求确认，用语音回答“确认”）")
+        await quiet(5)  # 等 AI 把问题念完
+        said_at = time.time() * 1000
+        print(f"    （{got}；用语音回答“确认”）")
         y = (await c.post(f"{GW}/audio/speech", headers=gh,
                           json={"input": "确认", "response_format": "wav", "voice": "60"})).content
         with wave.open(io.BytesIO(y)) as w:
             await play(np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16))
-        await quiet(14)
+        got = await until(said_at, "⚠️ 需要确认", "🔧")
+    await quiet(8)  # 录下执行后的回答
     audio = np.concatenate(rec[start:])
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
@@ -207,10 +220,7 @@ async def voice_test(c, h, room):
     ok(f"mac-ai 语音回答：{t}")
     await lk.disconnect()
     await asyncio.sleep(2)
-    tools = [e["content"]["body"] for e in (await c.get(
-        f"{HS}/_matrix/client/v3/rooms/{quote(room)}/messages", headers=h, params={"dir": "b", "limit": 20})).json()["chunk"]
-        if e["content"].get("io.synneu.tool") and e.get("origin_server_ts", 0) > asked_at
-        and e["content"].get("body", "").startswith("🔧")]
+    tools = [b for b in await bodies(asked_at) if b.startswith("🔧")]
     if not tools:
         raise SystemExit(f"✘ 通话中没有执行任何命令（语音回答：{t}）")
     ok(f"通话中执行的工具：{tools[0]}")
@@ -221,9 +231,10 @@ async def main():
         r = await c.post(f"{HS}/_matrix/client/v3/login", json={
             "type": "m.login.password", "identifier": {"type": "m.id.user", "user": args.user}, "password": args.password})
         h = {"Authorization": f"Bearer {r.json()['access_token']}"}
-        room = await text_tests(c, h)
-        if not args.skip_voice:
-            await voice_test(c, h, room)
+        if args.only != "voice":
+            await text_tests(c, h)
+        if args.only != "text":
+            await voice_test(c, h, await new_room(c, h))
         print("✔ 全部通过")
 
 

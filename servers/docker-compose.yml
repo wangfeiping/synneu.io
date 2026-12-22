@@ -93,6 +93,7 @@ services:
     network_mode: host       # 需要访问宿主机 127.0.0.1 上的 Ollama / speech；监听 50004
     environment:
       MODEL_GATEWAY_TOKEN: ${MODEL_GATEWAY_TOKEN}
+      GATEWAY_BIND: ${GATEWAY_BIND:-${PUBLIC_HOST}}   # 局域网 IPv4；PUBLIC_HOST 是域名时要在 .env 里单独设置
     volumes:
       - ./model-gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
 

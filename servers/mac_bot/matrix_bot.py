@@ -135,8 +135,10 @@ async def zc_run(room_id: str, turn: ZcTurn, sender: str, body: str) -> None:
         except asyncio.TimeoutError:
             ok = None
             await mx.send_text(room_id, "（等待确认超时，已放弃这个操作）", notice=True)
-        if ok is not True:
-            denied.add(zc_bridge.permission_command(p))
+        if ok is True:
+            denied.difference_update(zc_bridge.denied_keys(p))
+        else:
+            denied.update(zc_bridge.denied_keys(p))
         if ok is False:
             await mx.send_text(room_id, "已取消。", notice=True)
         turn.perm = None
@@ -145,9 +147,14 @@ async def zc_run(room_id: str, turn: ZcTurn, sender: str, body: str) -> None:
     text = body if is_dm(room_id) else f"[{sender}] {body}"
     await mx.typing(room_id, True)
     try:
-        sid, result = await zc.prompt(turn.sid, text, TurnHandlers(
-            on_text=chunks.append, on_tool_start=on_tool_start, on_tool_end=on_tool_end, on_permission=on_permission))
+        handlers = TurnHandlers(on_text=chunks.append, on_tool_start=on_tool_start, on_tool_end=on_tool_end,
+                                on_permission=on_permission)
+        sid, result = await zc.prompt(turn.sid, text, handlers)
         turn.sid = sid
+        if result.get("stopReason") != "cancelled" and zc_bridge.needs_nudge("".join(chunks), bool(tools_done or denied)):
+            log.warning("no tool called, nudging: %s", "".join(chunks)[:100])
+            chunks.clear()
+            _, result = await zc.prompt(sid, zc_bridge.NUDGE, handlers)
         zc_sessions.set(room_id, sid)
         content = result.get("content")
         if isinstance(content, list):  # ACP 内容块
@@ -360,7 +367,7 @@ async def history(room_id: str) -> list[dict]:
             # 留在历史里会被模型模仿，导致之后不调用工具（实测：全量历史 2/4 次调用工具，过滤后 4/4）
             if msgs and msgs[-1]["role"] == "tool":
                 msgs.append({"role": "assistant", "content": body})
-        elif sender in ALLOWED_USERS or not ALLOWED_USERS:
+        elif sender in ALLOWED_USERS:
             msgs.append({"role": "user", "content": body if is_dm(room_id) else f"[{sender}] {body}"})
     return msgs
 
@@ -440,7 +447,7 @@ async def handle(room_id: str, ev: dict) -> None:
         return
     if not (is_dm(room_id) or mentioned(body, content)):
         return
-    if ALLOWED_USERS and sender not in ALLOWED_USERS:
+    if sender not in ALLOWED_USERS:
         if time.time() - warned.get(room_id, 0) > 3600:
             warned[room_id] = time.time()
             await mx.send_text(room_id, "抱歉，我只接受指定账号的指令。", notice=True)
@@ -488,7 +495,7 @@ async def refresh_members(room_id: str) -> None:
 
 async def main() -> None:
     if not ALLOWED_USERS:
-        log.warning("ALLOWED_USERS 为空：任何人都能让 mac_bot 操作这台 Mac！请在 .env 里设置 ALLOWED_USERS")
+        raise SystemExit("ALLOWED_USERS 为空：拒绝启动。请在 .env 里填写允许操作这台机器的账号")
     delay = 5.0
     while True:
         try:
@@ -535,7 +542,7 @@ async def main() -> None:
         for room_id, inv in rooms.get("invite", {}).items():
             inviter = next((e["sender"] for e in inv.get("invite_state", {}).get("events", [])
                             if e.get("type") == "m.room.member" and e.get("state_key") == MX_USER), "")
-            if ALLOWED_USERS and inviter and inviter not in ALLOWED_USERS:
+            if inviter not in ALLOWED_USERS:
                 log.info("ignore invite to %s from %s", room_id, inviter)
                 continue
             try:

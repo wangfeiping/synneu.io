@@ -7,8 +7,9 @@ map $http_authorization $gateway_ok {
 }
 
 server {
-    listen 50004;
-    listen [::]:50004;
+    # 只监听本机和局域网 IPv4：不监听 IPv6，公网 IPv6 访问不到（路由器放行了 50000–50100）
+    listen 127.0.0.1:50004;
+    listen ${GATEWAY_BIND}:50004;
     client_max_body_size 50m;
 
     # 流式输出（LLM token 流 / TTS 音频流）不缓冲

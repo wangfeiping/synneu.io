@@ -4,7 +4,7 @@
   - 只有 ALLOWED_USERS 里的 Matrix 用户能让 mac_bot 做事（在 bot 层检查）；
   - 每个工具有风险等级：safe 直接执行；confirm 需要用户明确回复“确认”后才执行。
     确认由程序判断（文字：用户下一条消息；语音：用户最后一句话），LLM 不能替用户确认；
-  - run_shell：只读白名单内、且不含重定向/命令替换等的命令视为 safe，其余都要确认；
+  - run_shell：按 shell_policy.py 判断。认识的只读命令直接执行，指向密钥文件的拒绝，其余都要确认；
   - CONFIRM_MODE=always 时所有工具都要确认，never 时都不用（不建议）。
 """
 
@@ -22,6 +22,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+import shell_policy
 
 IS_MAC = platform.system() == "Darwin"
 CONFIRM_MODE = os.environ.get("CONFIRM_MODE", "risky")  # risky | always | never
@@ -131,66 +133,9 @@ def openai_tools() -> list[dict]:
 
 # ── 风险判断 ─────────────────────────────────────────────────────────
 
-# 只读命令白名单：命令名 → 禁止出现的参数（为空表示任意参数都只读）
-SAFE_COMMANDS: dict[str, set[str]] = {
-    **{c: set() for c in (
-        "ls pwd whoami id date cal uptime df du cat head tail wc grep egrep rg which whereis type echo "
-        "ps hostname uname sw_vers system_profiler sysctl vm_stat top env printenv stat file tree "
-        "mdfind mdls ifconfig ipconfig scutil pmset diskutil networksetup lsof netstat "
-        "defaults brew git python3 node npm pip3 ollama sort uniq cut tr"
-    ).split()},
-    "find": {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fls"},
-}
-# 带子命令的工具：只有这些子命令算只读
-SAFE_SUBCOMMANDS: dict[str, set[str]] = {
-    "git": {"status", "log", "diff", "show", "branch", "remote", "rev-parse", "describe", "blame", "ls-files"},
-    "brew": {"list", "info", "search", "outdated", "config", "doctor", "--version", "deps"},
-    "defaults": {"read", "domains", "read-type"},
-    "diskutil": {"list", "info", "apfs"},
-    "pmset": {"-g"},
-    "networksetup": {"-listallhardwareports", "-listallnetworkservices", "-getinfo", "-getairportnetwork",
-                     "-getcurrentlocation"},
-    "python3": {"--version", "-V"},
-    "node": {"--version", "-v"},
-    "npm": {"--version", "-v", "list", "ls", "outdated", "view"},
-    "pip3": {"list", "show", "--version", "freeze"},
-    "ollama": {"list", "ps", "show", "--version"},
-    "scutil": {"--get", "--dns", "--proxy", "--nwi"},
-    "top": {"-l"},
-}
-UNSAFE_SHELL_SYNTAX = re.compile(r"[;&<>`]|\$\(|\|\||\n")
-
-
-_OPEN_RE = re.compile(r"^\s*open\s+(-a\s+(\"[^\"]+\"|'[^']+'|\S+)|(https?://|mailto:)\S+)\s*$")
-
-
-def _is_simple_open(command: str) -> bool:
-    """open -a 应用 / open 网址：和 open_app / open_url 工具等价（打开文件、-e 等其他用法不算）。"""
-    return bool(_OPEN_RE.match(command)) and not UNSAFE_SHELL_SYNTAX.search(command)
-
-
-def shell_is_safe(command: str) -> bool:
-    if _is_simple_open(command):
-        return True
-    if UNSAFE_SHELL_SYNTAX.search(command):
-        return False
-    for segment in command.split("|"):
-        try:
-            words = shlex.split(segment)
-        except ValueError:
-            return False
-        if not words:
-            return False
-        cmd = os.path.basename(words[0])
-        if cmd not in SAFE_COMMANDS:
-            return False
-        if SAFE_COMMANDS[cmd] & set(words[1:]):
-            return False
-        if cmd in SAFE_SUBCOMMANDS and (len(words) < 2 or words[1] not in SAFE_SUBCOMMANDS[cmd]):
-            return False
-        if cmd == "sort" and "-o" in words:
-            return False
-    return True
+def shell_risk(command: str) -> str:
+    """safe / confirm / deny，规则见 shell_policy.py。"""
+    return shell_policy.classify(command, WORK_DIR)
 
 
 TOOL_RISK: dict[str, str] = {
@@ -207,14 +152,23 @@ TOOL_RISK: dict[str, str] = {
 }
 
 
+def denied_reason(name: str, args: dict) -> str | None:
+    """不允许执行（即使用户确认）的操作，返回原因。"""
+    if name == "run_shell" and shell_risk(str(args.get("command", ""))) == shell_policy.DENY:
+        return "已拒绝：命令涉及密钥或密码文件，bot 不能读取或改动它们。请用户自己在终端里操作。"
+    return None
+
+
 def needs_confirmation(name: str, args: dict) -> bool:
+    if denied_reason(name, args):
+        return False  # 不必询问，execute() 会直接拒绝
     if CONFIRM_MODE == "never":
         return False
     if CONFIRM_MODE == "always":
         return True
     risk = TOOL_RISK.get(name, "confirm")
     if risk == "dynamic":
-        return not shell_is_safe(str(args.get("command", "")))
+        return shell_risk(str(args.get("command", ""))) != shell_policy.SAFE
     return risk == "confirm"
 
 
@@ -362,7 +316,7 @@ def _run_in_terminal(command: str, timeout: int) -> tuple[int, str] | None:
 
 def run_shell(command: str, timeout: int = 60) -> ToolResult:
     timeout = max(1, min(int(timeout or 60), 600))
-    if _is_simple_open(command):
+    if shell_policy.is_simple_open(command):
         _ensure_display()
     elif IS_MAC and SHOW_TERMINAL:
         _ensure_display()
@@ -370,7 +324,7 @@ def run_shell(command: str, timeout: int = 60) -> ToolResult:
         if r is not None:
             return ToolResult(f"退出码 {r[0]}（在终端窗口中执行）\n{_clip(r[1])}")
     code, out = _run([SHELL, "-lc", command], timeout=timeout)
-    if code == 0 and _is_simple_open(command):
+    if code == 0 and shell_policy.is_simple_open(command):
         _keep_on_target()
     return ToolResult(f"退出码 {code}\n{_clip(out)}")
 
@@ -483,6 +437,8 @@ EXECUTORS: dict[str, Callable[..., ToolResult]] = {
 
 def execute(name: str, args: dict, describe_image: Callable[[bytes], str] | None = None) -> ToolResult:
     """同步执行工具（调用方放到线程里跑）。screenshot 需要 describe_image 回调（视觉模型）。"""
+    if reason := denied_reason(name, args):
+        return ToolResult(reason)
     try:
         if name == "screenshot":
             png = take_screenshot()

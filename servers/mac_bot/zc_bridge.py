@@ -45,6 +45,12 @@ def permission_command(p: Permission) -> str:
     return m.group(1).strip() if m else (p.title or "").strip()
 
 
+def denied_keys(p: Permission) -> set[str]:
+    """用户拒绝的操作对应的工具事件标题：终端命令是命令本身，其他工具（如 file_write）是工具名。"""
+    m = re.match(r"Approve (\S+?)\?$", (p.title or "").strip())
+    return {k for k in (permission_command(p), "" if p.tool == "shell" else p.tool, m.group(1) if m else "") if k and k != "shell"}
+
+
 def rejected(tc: ToolCall, denied: set[str] | None = None) -> bool:
     """ZeroClaw 对被拒绝的操作也会发工具事件：先发 tool_call（和批准的一样），结果里才有 “Denied by user”。
     所以要记下用户拒绝的命令（denied），按命令跳过。"""
@@ -54,6 +60,16 @@ def rejected(tc: ToolCall, denied: set[str] | None = None) -> bool:
 def clean_reply(text: str) -> str:
     """去掉 ZeroClaw 的内部标记（如中断时的 “[turn cancelled via client]”）。"""
     return re.sub(r"\s*\[turn cancelled[^\]]*\]\s*", "\n", text or "").strip()
+
+
+# 小模型常常只说“我来看看 / 用命令检查一下”，却没有调用工具就结束这一轮
+INTENT_RE = re.compile(r"(运行|执行|查看|检查|查询|打开|关闭|搜索|安装|删除|创建|看一?下|看看|看到|命令|稍等|正在|马上|这就)")
+NUDGE = ("（系统提示：你刚才只说了要做什么，没有调用任何工具，操作并没有发生。需要操作就现在直接调用工具；"
+         "如果不需要工具或做不到，就用一句话直接回答。不要重复刚才的话。）")
+
+
+def needs_nudge(reply: str, tools_used: bool) -> bool:
+    return not tools_used and len(reply) < 200 and bool(INTENT_RE.search(reply))
 
 
 def short_output(text: str, limit: int = 1500) -> str:

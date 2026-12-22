@@ -22,6 +22,7 @@ if [[ ! -f .env ]]; then
       -e "s/^CLAUDE_BOT_PASSWORD=.*/CLAUDE_BOT_PASSWORD=$(rand 24)/" \
       -e "s/^VOICE_BOT_PASSWORD=.*/VOICE_BOT_PASSWORD=$(rand 24)/" \
       -e "s/^MAC_BOT_PASSWORD=.*/MAC_BOT_PASSWORD=$(rand 24)/" \
+      -e "s/^ACCOUNT_PASSWORD=.*/ACCOUNT_PASSWORD=$(rand 20)/" \
       -e "s/^TEST_PASSWORD=.*/TEST_PASSWORD=$(rand 12)/" \
       -e "s/^MODEL_GATEWAY_TOKEN=.*/MODEL_GATEWAY_TOKEN=$(rand 40)/" \
       .env.example > .env
@@ -32,6 +33,8 @@ add_var() { grep -q "^$1=" .env || { echo "▶ .env 新增 $1"; echo "$1=$2" >> 
 add_var MAC_BOT_USER mac
 add_var MAC_BOT_PASSWORD "$(rand 24)"
 add_var MODEL_GATEWAY_TOKEN "$(rand 40)"
+add_var ACCOUNT_USER me
+add_var ACCOUNT_PASSWORD "$(rand 20)"
 add_var TEST_USER test
 add_var TEST_PASSWORD "$(rand 12)"
 
@@ -155,4 +158,4 @@ fetch_model sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09 \
   asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2
 fetch_model kokoro-multi-lang-v1_1 tts-models/kokoro-multi-lang-v1_1.tar.bz2
 
-echo "✔ 初始化完成。下一步：docker compose up -d --build && ./scripts/create-users.sh <你的用户名>"
+echo "✔ 初始化完成。下一步：docker compose up -d --build && ./scripts/create-users.sh"

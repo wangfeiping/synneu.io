@@ -30,8 +30,8 @@
 
 | 账号 | 角色 | 实现 |
 |---|---|---|
-| `@test:synneu.io` | 默认测试账号（服务器管理员），密码见 `.env` 的 `TEST_PASSWORD` | App 登录页“使用测试账号”一键登录；也是 mac_bot 的默认用户 |
-| `@<你>:synneu.io` | 你自己（管理员，可选） | `create-users.sh <用户名>` 创建 |
+| `@<ACCOUNT_USER>:synneu.io` | **用户**（服务器管理员），密码见 `.env` 的 `ACCOUNT_PASSWORD` | App 里手动登录；密码不打包进 App。操作本机的 bot 应该只认它 |
+| `@test:synneu.io` | 测试账号（**普通用户**），密码见 `.env` 的 `TEST_PASSWORD` | App 登录页“使用测试账号”一键登录。密码能从 APK 提取，不要给它管理员身份，也不要设为 Ubuntu bot 的用户 |
 | `@qwen:synneu.io` | 文字 AI（本地千问） | `ai-bot/`，BACKEND=openai → Ollama |
 | `@claude:synneu.io` | 文字 AI（Claude） | `ai-bot/`，BACKEND=anthropic（需要 API key，默认不启动） |
 | `@voice:synneu.io` | 语音 AI | `voice-agent/`，在 LiveKit 房间里的身份也是 `@voice:synneu.io` |
@@ -52,7 +52,7 @@
 | qwen-bot | — | Matrix 文字 AI，流式输出（编辑消息） |
 | claude-bot | — | profile `claude` |
 | element | 50005 | profile `web`，桌面浏览器客户端（可选，见下文“限制”） |
-| model-gateway | 50004 | nginx 加令牌鉴权，把 Ollama 和 speech 开放给局域网（给 mac_bot 用） |
+| model-gateway | 50004（仅本机和局域网 IPv4） | nginx 加令牌鉴权，把 Ollama 和 speech 开放给局域网（给 mac_bot 用） |
 | omni | 127.0.0.1:9060 | profile `duplex`：真全双工语音模型 MiniCPM-o 4.5（llama.cpp-omni，AMD GPU） |
 | duplex-agent | 50006 | profile `duplex`：把 LiveKit 通话桥接到 omni，rtc-auth 调用（需密钥） |
 
@@ -64,8 +64,7 @@
 cd servers
 ./scripts/init.sh                       # 生成 .env（随机密钥）、Synapse/LiveKit 配置，下载语音模型（约 530MB）
 docker compose up -d --build            # 启动全部服务
-./scripts/create-users.sh                # 创建测试管理员 test 和 qwen/claude/voice/mac 四个 AI 账号
-                                         # （加参数 <你的用户名> 可再建一个自己的管理员账号）
+./scripts/create-users.sh                # 创建用户（管理员）、测试账号 test 和 qwen/claude/voice/mac 四个 AI 账号
 ./scripts/build-apk.sh                   # 构建安卓 APK（内置测试账号），输出 build/app/outputs/flutter-apk/
 ```
 
@@ -102,7 +101,7 @@ python scripts/e2e_test.py --user <用户名> --password <密码>
 | TCP 50001 | rtc-auth（通话令牌） |
 | TCP 50002 | LiveKit 信令 |
 | TCP 50003 | LiveKit ICE/TCP 备用通道（UDP 不通时用） |
-| TCP 50004 | model-gateway（mac_bot 用，需令牌） |
+| TCP 50004 | model-gateway（mac_bot 用，需令牌）。只监听本机和 `GATEWAY_BIND`（默认 `PUBLIC_HOST`），**不监听 IPv6**，公网访问不到 |
 | TCP 50005 | Element Web（profile `web`） |
 | TCP 50006 | duplex-agent（rtc-auth 调用，需密钥） |
 | TCP 50007 | voice-agent 健康检查 |

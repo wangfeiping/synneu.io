@@ -7,3 +7,4 @@ __pycache__/
 *.pyc
 mac_bot/state/
 .venv/
+.pytest_cache/

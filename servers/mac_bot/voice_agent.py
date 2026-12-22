@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from urllib.parse import quote
 
@@ -132,7 +133,8 @@ class MacAgent(Agent):
 
 
 VOICE_PREFIX = ("（这是实时语音通话，用户的话来自语音识别，可能有错字或同音词，请结合上下文理解；"
-                "回答要口语化、简短，不要用 Markdown、列表、代码块或表情；命令输出只说关键结果。）\n")
+                "回答要口语化、简短，不要用 Markdown、列表、代码块或表情；命令输出只说关键结果。"
+                "需要查看或操作电脑时，先直接调用工具，拿到结果再回答，不要只说打算做什么。）\n")
 MARKDOWN_RE = re.compile(r"[*`#>|]+|^\s*[-•]\s+", re.M)
 
 
@@ -193,12 +195,18 @@ class ZeroClawVoiceAgent(Agent):
         q: asyncio.Queue = asyncio.Queue()
         self.queue = q
 
+        said: list[str] = []
+        asked = False  # 这一轮是否用过工具或请求过确认
+
         async def on_text(chunk: str) -> None:
+            said.append(chunk)
             await q.put(chunk)
 
         async def on_tool_start(tc: ToolCall) -> None:
+            nonlocal asked
             if tc.kind == "think" or zc_bridge.rejected(tc, denied):
                 return
+            asked = True
             if self.poster:
                 await self.poster.send(f"🔧 {tool_action(tc)}", tool=True)
             await console.tool_start(tc, "语音")
@@ -212,6 +220,8 @@ class ZeroClawVoiceAgent(Agent):
                 await console.tool_end(tc)
 
         async def on_permission(p: Permission) -> bool | None:
+            nonlocal asked
+            asked = True
             action = permission_action(p)
             self.perm = asyncio.get_running_loop().create_future()
             if self.poster:
@@ -222,14 +232,20 @@ class ZeroClawVoiceAgent(Agent):
             except asyncio.TimeoutError:
                 ok = None
             self.perm = None
-            if ok is not True:
-                denied.add(zc_bridge.permission_command(p))
+            if ok is True:
+                denied.difference_update(zc_bridge.denied_keys(p))
+            else:
+                denied.update(zc_bridge.denied_keys(p))
             return ok
 
         async def run() -> None:
             try:
-                self.sid, r = await self.zc.prompt(self.sid, VOICE_PREFIX + text, TurnHandlers(
-                    on_text=on_text, on_tool_start=on_tool_start, on_tool_end=on_tool_end, on_permission=on_permission))
+                handlers = TurnHandlers(on_text=on_text, on_tool_start=on_tool_start, on_tool_end=on_tool_end,
+                                        on_permission=on_permission)
+                self.sid, r = await self.zc.prompt(self.sid, VOICE_PREFIX + text, handlers)
+                if r.get("stopReason") != "cancelled" and zc_bridge.needs_nudge("".join(said), asked):
+                    log.warning("no tool called, nudging: %s", "".join(said)[:100])
+                    self.sid, r = await self.zc.prompt(self.sid, zc_bridge.NUDGE, handlers)
                 if r.get("stopReason") == "cancelled":
                     await q.put("好的，已经停下了。")
             except Exception as e:
@@ -344,7 +360,7 @@ async def entrypoint(ctx: JobContext) -> None:
     caller, matrix_room = meta.get("user_id"), meta.get("matrix_room_id")
     log.info("job room=%s matrix_room=%s caller=%s", ctx.room.name, matrix_room, caller)
 
-    if ALLOWED_USERS and caller not in ALLOWED_USERS:
+    if caller not in ALLOWED_USERS:
         # 只为指定账号操作 Mac：其他人打来时只说明一句就挂断
         log.warning("caller %s is not allowed, leaving", caller)
         session = AgentSession(tts=openai.TTS(base_url=GATEWAY_URL, api_key=GATEWAY_TOKEN, model="kokoro",
@@ -416,6 +432,6 @@ async def entrypoint(ctx: JobContext) -> None:
 
 
 if __name__ == "__main__":
-    if not ALLOWED_USERS:
-        log.warning("ALLOWED_USERS 为空：任何人都能通过语音让 mac_bot 操作这台 Mac！")
+    if not ALLOWED_USERS and "download-files" not in sys.argv:
+        raise SystemExit("ALLOWED_USERS 为空：拒绝启动。请在 .env 里填写允许操作这台机器的账号")
     cli.run_app(server)
