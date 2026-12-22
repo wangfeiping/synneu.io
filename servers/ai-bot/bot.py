@@ -8,9 +8,7 @@
   - 流式输出：先发一条消息，再用 m.replace 编辑逐步追加内容；
   - 上下文：每次从房间拉取最近的消息作为对话历史（无状态，重启不丢）。
 
-后端（BACKEND）：
-  openai     任何 OpenAI 兼容接口（Ollama / vLLM / llama.cpp ...）
-  anthropic  Anthropic Messages API（Claude）
+模型调用都经过 model-gateway（OpenAI 格式），用哪个模型由 LLM_MODEL 决定（chat-default、claude …）。
 """
 
 import asyncio
@@ -31,12 +29,9 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 HS = os.environ.get("HOMESERVER_URL", "http://127.0.0.1:50000").rstrip("/")
 USER = os.environ["MATRIX_USER"]
 PASSWORD = os.environ.get("MATRIX_PASSWORD", "")
-BACKEND = os.environ.get("BACKEND", "openai")
-LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
-LLM_API_KEY = os.environ.get("LLM_API_KEY", "none")
-LLM_MODEL = os.environ.get("LLM_MODEL", "qwen3.5:9b")
-LLM_EXTRA_BODY = json.loads(os.environ.get("LLM_EXTRA_BODY", "{}") or "{}")
-ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://127.0.0.1:50004/v1").rstrip("/")
+GATEWAY_TOKEN = os.environ.get("GATEWAY_TOKEN", "")
+LLM_MODEL = os.environ.get("LLM_MODEL", "chat-default")
 DISPLAY_NAME = os.environ.get("BOT_DISPLAY_NAME", "")
 SYSTEM_PROMPT = os.environ.get("SYSTEM_PROMPT", "你是一个乐于助人的 AI 助手。")
 HISTORY_LIMIT = int(os.environ.get("HISTORY_LIMIT", "30"))
@@ -71,7 +66,7 @@ class Matrix:
                 "type": "m.login.password",
                 "identifier": {"type": "m.id.user", "user": USER},
                 "password": PASSWORD,
-                "initial_device_display_name": f"ai-bot ({BACKEND})",
+                "initial_device_display_name": "ai-bot",
             },
         )
         r.raise_for_status()
@@ -112,50 +107,24 @@ class Matrix:
 mx = Matrix()
 
 
-# ── LLM 后端（流式） ────────────────────────────────────────────────
+# ── 模型（流式） ────────────────────────────────────────────────
 
 
-async def stream_openai(messages: list[dict]):
-    body = {"model": LLM_MODEL, "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
-            "stream": True, **LLM_EXTRA_BODY}
+async def llm_stream(messages: list[dict]):
+    body = {"model": LLM_MODEL, "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages], "stream": True}
     async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=10)) as c:
-        async with c.stream("POST", f"{LLM_BASE_URL}/chat/completions", json=body,
-                            headers={"Authorization": f"Bearer {LLM_API_KEY}"}) as r:
-            r.raise_for_status()
+        async with c.stream("POST", f"{GATEWAY_URL}/chat/completions", json=body,
+                            headers={"Authorization": f"Bearer {GATEWAY_TOKEN}"}) as r:
+            if r.status_code != 200:
+                raise RuntimeError(json.loads(await r.aread())["error"]["message"])
             async for line in r.aiter_lines():
                 if not line.startswith("data: ") or line == "data: [DONE]":
                     continue
-                delta = json.loads(line[6:])["choices"][0].get("delta", {})
-                if delta.get("content"):
-                    yield delta["content"]
-
-
-async def stream_anthropic(messages: list[dict]):
-    # Anthropic 要求 user/assistant 交替且以 user 开头：合并相邻同角色消息
-    merged: list[dict] = []
-    for m in messages:
-        if merged and merged[-1]["role"] == m["role"]:
-            merged[-1]["content"] += "\n\n" + m["content"]
-        else:
-            merged.append(dict(m))
-    while merged and merged[0]["role"] != "user":
-        merged.pop(0)
-    body = {"model": LLM_MODEL, "max_tokens": 4096, "system": SYSTEM_PROMPT, "messages": merged, "stream": True}
-    headers = {"x-api-key": ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01"}
-    async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=10)) as c:
-        async with c.stream("POST", "https://api.anthropic.com/v1/messages", json=body, headers=headers) as r:
-            if r.status_code != 200:
-                raise RuntimeError(f"anthropic {r.status_code}: {(await r.aread()).decode()[:300]}")
-            async for line in r.aiter_lines():
-                if not line.startswith("data: "):
-                    continue
                 ev = json.loads(line[6:])
-                if ev.get("type") == "content_block_delta" and ev["delta"].get("type") == "text_delta":
-                    yield ev["delta"]["text"]
-
-
-def llm_stream(messages):
-    return stream_anthropic(messages) if BACKEND == "anthropic" else stream_openai(messages)
+                if "error" in ev:
+                    raise RuntimeError(ev["error"]["message"])
+                if text := ev["choices"][0].get("delta", {}).get("content"):
+                    yield text
 
 
 # ── 对话逻辑 ─────────────────────────────────────────────────────────
@@ -301,7 +270,7 @@ async def main() -> None:
             log.warning("login failed (%s), retry in %.0fs", e, delay)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 120)
-    log.info("logged in as %s (backend=%s, model=%s)", USER, BACKEND, LLM_MODEL)
+    log.info("logged in as %s (model=%s)", USER, LLM_MODEL)
     if DISPLAY_NAME:
         try:
             await mx.put(f"/_matrix/client/v3/profile/{quote(USER)}/displayname", {"displayname": DISPLAY_NAME})

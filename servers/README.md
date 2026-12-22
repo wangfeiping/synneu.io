@@ -13,15 +13,15 @@
     │ HTTP :50001  │ WebRTC                     ▼
     │ (取令牌)     │ :50002 / :50003 / UDP 50000-50100
     ▼              ▼                     ┌──────────────┐   ┌───────────────┐
- ┌──────────┐  ┌──────────────┐         │ qwen-bot      │──▶│ Ollama (宿主机) │
- │ rtc-auth │  │ LiveKit SFU  │◀────────│ @qwen         │   │ qwen3.5:9b     │
+ ┌──────────┐  ┌──────────────┐         │ qwen-bot      │──▶│ model-gateway │
+ │ rtc-auth │  │ LiveKit SFU  │◀────────│ @qwen         │   │ （见下）        │
  └──────────┘  └──────┬───────┘         ├──────────────┤   └───────────────┘
-   Matrix 账号         │ 派发             │ claude-bot    │──▶ Anthropic API（可选）
+   Matrix 账号         │ 派发             │ claude-bot    │──▶ model-gateway
    → LiveKit 令牌      ▼                  │ @claude       │
                ┌──────────────┐         └──────────────┘
-               │ voice-agent  │──▶ speech（SenseVoice STT + Kokoro TTS，CPU）
-               │ @voice       │──▶ Ollama
-               └──────────────┘
+               │ voice-agent  │──▶ model-gateway ─┬▶ Ollama（宿主机，qwen3.5）
+               │ @voice       │                   ├▶ speech（SenseVoice + Kokoro，CPU）
+               └──────────────┘                   └▶ Anthropic API（可选）
 ```
 
 ## 账号体系
@@ -32,8 +32,8 @@
 |---|---|---|
 | `@<ACCOUNT_USER>:synneu.io` | **用户**（服务器管理员），密码见 `.env` 的 `ACCOUNT_PASSWORD` | App 里手动登录；密码不打包进 App。操作本机的 bot 应该只认它 |
 | `@test:synneu.io` | 测试账号（**普通用户**），密码见 `.env` 的 `TEST_PASSWORD` | App 登录页“使用测试账号”一键登录。密码能从 APK 提取，不要给它管理员身份，也不要设为 Ubuntu bot 的用户 |
-| `@qwen:synneu.io` | 文字 AI（本地千问） | `ai-bot/`，BACKEND=openai → Ollama |
-| `@claude:synneu.io` | 文字 AI（Claude） | `ai-bot/`，BACKEND=anthropic（需要 API key，默认不启动） |
+| `@qwen:synneu.io` | 文字 AI（本地千问） | `ai-bot/`，模型 `chat-default` |
+| `@claude:synneu.io` | 文字 AI（Claude） | `ai-bot/`，模型 `claude`（需要 API key，默认不启动） |
 | `@voice:synneu.io` | 语音 AI | `voice-agent/`，在 LiveKit 房间里的身份也是 `@voice:synneu.io` |
 | `@mac:synneu.io` | 操作 Mac mini 的 AI（文字 + 语音） | [`mac_bot/`](./mac_bot/README.md)，在 Mac 上原生运行，模型走 model-gateway |
 
@@ -52,7 +52,7 @@
 | qwen-bot | — | Matrix 文字 AI，流式输出（编辑消息） |
 | claude-bot | — | profile `claude` |
 | element | 50005 | profile `web`，桌面浏览器客户端（可选，见下文“限制”） |
-| model-gateway | 50004（仅本机和局域网 IPv4） | nginx 加令牌鉴权，把 Ollama 和 speech 开放给局域网（给 mac_bot 用） |
+| model-gateway | 50004（仅本机和局域网 IPv4） | **所有 AI 调用的统一入口**，见 [`model-gateway/`](./model-gateway/README.md) |
 | omni | 127.0.0.1:9060 | profile `duplex`：真全双工语音模型 MiniCPM-o 4.5（llama.cpp-omni，AMD GPU） |
 | duplex-agent | 50006 | profile `duplex`：把 LiveKit 通话桥接到 omni，rtc-auth 调用（需密钥） |
 
@@ -70,14 +70,14 @@ docker compose up -d --build            # 启动全部服务
 
 > 测试账号的密码会打包进 APK（能从安装包里提取出来），这种 APK 只发给自己或测试人员。正式使用前，用 `NO_TEST_ACCOUNT=1 ./scripts/build-apk.sh` 构建不含测试账号的 APK，并修改或停用 test 账号。
 
-启用 Claude：在 `.env` 里填 `ANTHROPIC_API_KEY`，然后执行 `docker compose --profile claude up -d`。
+启用 Claude：在 `.env` 里填 `ANTHROPIC_API_KEY`（只有 model-gateway 会读取），然后执行 `docker compose --profile claude up -d`。@claude 每天的 token 上限是 `CLAUDE_TOKENS_PER_DAY`。
 
 ### 验证
 
 ```bash
 docker compose ps                        # 所有服务 Up / healthy
 # 端到端测试：文字聊天 + 语音通话（需要 pip install livekit httpx numpy）
-python scripts/e2e_test.py --user <用户名> --password <密码>
+python scripts/e2e_test.py --user <用户名> --password <密码> --gateway-token <MODEL_GATEWAY_TOKEN>
 ```
 
 2026-12-22 在 max395 上的实测结果：
@@ -101,7 +101,7 @@ python scripts/e2e_test.py --user <用户名> --password <密码>
 | TCP 50001 | rtc-auth（通话令牌） |
 | TCP 50002 | LiveKit 信令 |
 | TCP 50003 | LiveKit ICE/TCP 备用通道（UDP 不通时用） |
-| TCP 50004 | model-gateway（mac_bot 用，需令牌）。只监听本机和 `GATEWAY_BIND`（默认 `PUBLIC_HOST`），**不监听 IPv6**，公网访问不到 |
+| TCP 50004 | model-gateway（需令牌）。只监听本机和 `GATEWAY_BIND`（默认 `PUBLIC_HOST`），**不监听 IPv6**，公网访问不到 |
 | TCP 50005 | Element Web（profile `web`） |
 | TCP 50006 | duplex-agent（rtc-auth 调用，需密钥） |
 | TCP 50007 | voice-agent 健康检查 |
@@ -133,7 +133,7 @@ python scripts/e2e_test.py --user <用户名> --password <密码>
 ```bash
 ./scripts/download-duplex-models.sh                 # 约 9.5 GB，到 data/models/MiniCPM-o-4_5-gguf
 docker compose --profile duplex up -d --build       # 首次编译 llama.cpp-omni（HIP）约 10 分钟，镜像约 42 GB
-python scripts/e2e_duplex_test.py --user test --password <密码>
+python scripts/e2e_duplex_test.py --user test --password <密码> --gateway-token <MODEL_GATEWAY_TOKEN>   # 单独运行，不要和其他占用 GPU 的测试同时跑
 ```
 
 - `duplex-ai/omni/Dockerfile` 编译 [llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni)（固定提交 465f441）并打上 `rocm-igpu.patch`：让集成显卡（ggml 里是 IGPU 类型）也能用 GPU，补上 Linux 下缺失的 CoreML 空实现。别的显卡改 `GPU_TARGETS`。
@@ -180,7 +180,7 @@ python scripts/e2e_duplex_test.py --user test --password <密码>
 1. synneu.io 域名 + Caddy（DNS-01 证书）→ HTTPS；然后 iOS 客户端、Element X 就能用。
 2. Headscale 组网，手机在外网也能用。
 3. 群组语音会议：多人进同一个 LiveKit 房间；AI 只在被叫到名字时才回应。
-4. 语音模型换 GPU（CosyVoice 等），只要提供同样的 OpenAI 兼容接口，替换 `speech` 服务即可。
+4. 语音模型换 GPU（CosyVoice 等），只要提供同样的 OpenAI 兼容接口，在 `model-gateway/config.yaml` 里改 `stt` / `tts` 的供应商即可。
 
 ## 目录
 
@@ -199,7 +199,7 @@ servers/
 ├── voice-agent/            # 语音 AI（LiveKit Agents）
 ├── duplex-ai/              # 真全双工：omni（模型服务 Dockerfile + 补丁）、agent（LiveKit 桥接）
 ├── ai-bot/                 # 文字 AI（Matrix bot，qwen / claude 共用）
-├── model-gateway/          # nginx 模型网关（令牌鉴权）
+├── model-gateway/          # 统一 AI 网关（鉴权、路由、格式转换、额度、记录）
 ├── mac_bot/                # Mac mini 上运行的 AI 成员（不走 docker，见其 README）
 ├── livekit/  element/      # 生成的配置（不进 git）
 └── data/                   # 数据库、媒体、模型、bot 状态（不进 git）

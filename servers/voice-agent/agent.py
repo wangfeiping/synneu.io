@@ -2,7 +2,7 @@
 
 - 由 rtc-auth 签发的令牌里的 RoomAgentDispatch 派发进房间（agent_name=voice-ai）
 - 以独立身份 @voice:synneu.io 加入房间（与它的 Matrix 账号一致）
-- STT/TTS 走本地 speech 服务（OpenAI 兼容接口），LLM 走宿主机 Ollama
+- STT / LLM / TTS 都经过 model-gateway（逻辑模型名 stt / voice-chat / tts）
 - 如果通话是从某个 Matrix 房间发起的，会把对话文字记录以 @voice 的身份发回该房间
 """
 
@@ -30,9 +30,9 @@ from livekit.plugins import openai, silero
 log = logging.getLogger("voice-agent")
 
 AGENT_NAME = os.environ.get("AGENT_NAME", "voice-ai")
-SPEECH_BASE_URL = os.environ.get("SPEECH_BASE_URL", "http://127.0.0.1:8091/v1")
-LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
-LLM_MODEL = os.environ.get("LLM_MODEL", "qwen3.5:9b")
+GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://127.0.0.1:50004/v1")
+GATEWAY_TOKEN = os.environ.get("GATEWAY_TOKEN", "")
+LLM_MODEL = os.environ.get("LLM_MODEL", "voice-chat")
 TTS_VOICE = os.environ.get("TTS_VOICE", "")  # 空 = speech 服务的默认说话人
 HS = os.environ.get("HOMESERVER_URL", "http://127.0.0.1:50000").rstrip("/")
 MX_USER = os.environ.get("MATRIX_USER", "")
@@ -134,10 +134,10 @@ async def entrypoint(ctx: JobContext) -> None:
 
     session = AgentSession(
         vad=ctx.proc.userdata["vad"],
-        stt=openai.STT(base_url=SPEECH_BASE_URL, api_key="local", model="sense-voice", language="zh",
+        stt=openai.STT(base_url=GATEWAY_URL, api_key=GATEWAY_TOKEN, model="stt", language="zh",
                        use_realtime=False),
-        llm=openai.LLM(base_url=LLM_BASE_URL, api_key="ollama", model=LLM_MODEL, reasoning_effort="none"),
-        tts=openai.TTS(base_url=SPEECH_BASE_URL, api_key="local", model="kokoro", voice=TTS_VOICE or "default",
+        llm=openai.LLM(base_url=GATEWAY_URL, api_key=GATEWAY_TOKEN, model=LLM_MODEL, reasoning_effort="none"),
+        tts=openai.TTS(base_url=GATEWAY_URL, api_key=GATEWAY_TOKEN, model="tts", voice=TTS_VOICE or "default",
                        response_format="pcm"),
         turn_handling={
             "turn_detection": "vad",

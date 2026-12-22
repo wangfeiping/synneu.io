@@ -25,6 +25,7 @@ if [[ ! -f .env ]]; then
       -e "s/^ACCOUNT_PASSWORD=.*/ACCOUNT_PASSWORD=$(rand 20)/" \
       -e "s/^TEST_PASSWORD=.*/TEST_PASSWORD=$(rand 12)/" \
       -e "s/^MODEL_GATEWAY_TOKEN=.*/MODEL_GATEWAY_TOKEN=$(rand 40)/" \
+      $(for n in QWEN CLAUDE VOICE DUPLEX; do echo "-e s/^GATEWAY_TOKEN_$n=.*/GATEWAY_TOKEN_$n=$(rand 40)/"; done) \
       .env.example > .env
   chmod 600 .env
 fi
@@ -33,13 +34,15 @@ add_var() { grep -q "^$1=" .env || { echo "▶ .env 新增 $1"; echo "$1=$2" >> 
 add_var MAC_BOT_USER mac
 add_var MAC_BOT_PASSWORD "$(rand 24)"
 add_var MODEL_GATEWAY_TOKEN "$(rand 40)"
+for n in QWEN CLAUDE VOICE DUPLEX; do add_var GATEWAY_TOKEN_$n "$(rand 40)"; done
+add_var CLAUDE_TOKENS_PER_DAY 500000
 add_var ACCOUNT_USER me
 add_var ACCOUNT_PASSWORD "$(rand 20)"
 add_var TEST_USER test
 add_var TEST_PASSWORD "$(rand 12)"
 
 set -a; source .env; set +a
-mkdir -p data/synapse data/postgres data/models data/qwen-bot data/claude-bot data/voice-agent
+mkdir -p data/synapse data/postgres data/models data/qwen-bot data/claude-bot data/voice-agent data/duplex-agent data/model-gateway
 
 # ── 2. Synapse ───────────────────────────────────────────────────────
 if [[ ! -f data/synapse/homeserver.yaml ]]; then

@@ -4,7 +4,7 @@
 # 详见 README.md
 #
 # 网络说明：
-#   - Ollama 在宿主机只监听 127.0.0.1:11434，所以需要访问它的 ai-bot、voice-agent 用 host 网络。
+#   - AI 调用都经过 model-gateway（127.0.0.1:50004）。它用 host 网络访问只监听 127.0.0.1 的 Ollama 和 speech。
 #   - LiveKit 用 host 网络（WebRTC 的 UDP 端口段走 docker NAT 既慢又容易出问题）。
 #   - 其余服务走 bridge 网络，只发布必要的端口。
 
@@ -86,16 +86,34 @@ services:
     ports:
       - "50001:8090"
 
-  # 模型网关：带令牌把 Ollama（LLM）和 speech（STT/TTS）开放给局域网，供 Mac mini 上的 mac_bot 使用
+  # 模型网关：所有 AI 调用的统一入口（鉴权、路由、格式转换、额度、排队、用量记录），见 model-gateway/config.yaml
   model-gateway:
-    image: nginx:1.29-alpine
+    build: ./model-gateway
     restart: unless-stopped
     network_mode: host       # 需要访问宿主机 127.0.0.1 上的 Ollama / speech；监听 50004
     environment:
-      MODEL_GATEWAY_TOKEN: ${MODEL_GATEWAY_TOKEN}
       GATEWAY_BIND: ${GATEWAY_BIND:-${PUBLIC_HOST}}   # 局域网 IPv4；PUBLIC_HOST 是域名时要在 .env 里单独设置
+      STATE_DIR: /state
+      TZ: ${TZ:-Asia/Tokyo}   # 每日额度按这个时区的零点重置
+      # 第三方供应商的密钥只交给网关
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # 各调用方的令牌
+      GATEWAY_TOKEN_QWEN: ${GATEWAY_TOKEN_QWEN}
+      GATEWAY_TOKEN_CLAUDE: ${GATEWAY_TOKEN_CLAUDE}
+      GATEWAY_TOKEN_VOICE: ${GATEWAY_TOKEN_VOICE}
+      GATEWAY_TOKEN_DUPLEX: ${GATEWAY_TOKEN_DUPLEX}
+      MODEL_GATEWAY_TOKEN: ${MODEL_GATEWAY_TOKEN}
+      # 逻辑模型名对应的实际模型
+      QWEN_MODEL: ${QWEN_MODEL:-}
+      VOICE_LLM_MODEL: ${VOICE_LLM_MODEL:-}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-}
+      CLAUDE_TOKENS_PER_DAY: ${CLAUDE_TOKENS_PER_DAY:-}
     volumes:
-      - ./model-gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./data/model-gateway:/state
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:50004/health')"]
+      interval: 10s
+      retries: 30
 
   # ── 本地语音模型（OpenAI 兼容接口：/v1/audio/transcriptions, /v1/audio/speech）──
   speech:
@@ -119,16 +137,15 @@ services:
     build: ./voice-agent
     restart: unless-stopped
     network_mode: host
-    depends_on: [livekit, speech]
+    depends_on: [livekit, model-gateway]
     environment:
       LIVEKIT_URL: ws://127.0.0.1:50002
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
       AGENT_HTTP_PORT: "50007"   # LiveKit Agents 健康检查（默认 8081）
       AGENT_NAME: voice-ai
-      SPEECH_BASE_URL: http://127.0.0.1:8091/v1
-      LLM_BASE_URL: http://127.0.0.1:11434/v1
-      LLM_MODEL: ${VOICE_LLM_MODEL:-qwen3.5:9b}
+      GATEWAY_URL: http://127.0.0.1:50004/v1
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN_VOICE}
       HOMESERVER_URL: http://127.0.0.1:50000
       MATRIX_USER: "@${VOICE_BOT_USER}:${SERVER_NAME}"
       MATRIX_PASSWORD: ${VOICE_BOT_PASSWORD}
@@ -140,16 +157,14 @@ services:
     build: ./ai-bot
     restart: unless-stopped
     network_mode: host
-    depends_on: [synapse]
+    depends_on: [synapse, model-gateway]
     environment:
       HOMESERVER_URL: http://127.0.0.1:50000
       MATRIX_USER: "@${QWEN_BOT_USER}:${SERVER_NAME}"
       MATRIX_PASSWORD: ${QWEN_BOT_PASSWORD}
-      BACKEND: openai
-      LLM_BASE_URL: http://127.0.0.1:11434/v1
-      LLM_API_KEY: ollama
-      LLM_MODEL: ${QWEN_MODEL:-qwen3.5:9b}
-      LLM_EXTRA_BODY: '{"reasoning_effort":"none"}'
+      GATEWAY_URL: http://127.0.0.1:50004/v1
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN_QWEN}
+      LLM_MODEL: chat-default
       BOT_DISPLAY_NAME: 千问
       SYSTEM_PROMPT: 你是“千问”，运行在 synneu 私有通信网络中的本地 AI 助手。回答简洁、直接，使用用户的语言。
       STATE_DIR: /state
@@ -161,14 +176,14 @@ services:
     restart: unless-stopped
     profiles: ["claude"]     # 填好 ANTHROPIC_API_KEY 后：docker compose --profile claude up -d
     network_mode: host
-    depends_on: [synapse]
+    depends_on: [synapse, model-gateway]
     environment:
       HOMESERVER_URL: http://127.0.0.1:50000
       MATRIX_USER: "@${CLAUDE_BOT_USER}:${SERVER_NAME}"
       MATRIX_PASSWORD: ${CLAUDE_BOT_PASSWORD}
-      BACKEND: anthropic
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
-      LLM_MODEL: ${CLAUDE_MODEL:-claude-opus-5-5}
+      GATEWAY_URL: http://127.0.0.1:50004/v1
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN_CLAUDE}
+      LLM_MODEL: claude
       BOT_DISPLAY_NAME: Claude
       SYSTEM_PROMPT: 你是 Claude，作为独立成员加入了 synneu 私有通信网络。回答简洁、直接，使用用户的语言。
       STATE_DIR: /state
@@ -197,13 +212,14 @@ services:
     build: ./duplex-ai/agent
     restart: unless-stopped
     network_mode: host          # 监听 50006（rtc-auth 调用，需要密钥）
-    depends_on: [livekit, omni, speech]
+    depends_on: [livekit, omni, model-gateway]
     environment:
       LIVEKIT_URL: ws://127.0.0.1:50002
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
       OMNI_WS_URL: ws://127.0.0.1:9060/backend
-      SPEECH_BASE_URL: http://127.0.0.1:8091/v1
+      GATEWAY_URL: http://127.0.0.1:50004/v1
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN_DUPLEX}
       HOMESERVER_URL: http://127.0.0.1:50000
       MATRIX_USER: "@${VOICE_BOT_USER}:${SERVER_NAME}"
       MATRIX_PASSWORD: ${VOICE_BOT_PASSWORD}

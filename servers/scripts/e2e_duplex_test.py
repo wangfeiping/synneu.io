@@ -1,6 +1,6 @@
 """真全双工模式端到端测试（需要 docker compose --profile duplex up -d）。
 
-  python scripts/e2e_duplex_test.py --user test --password xxx [--host 192.168.3.7]
+  python scripts/e2e_duplex_test.py --user test --password xxx --gateway-token xxx [--host 192.168.3.7]
 
 流程：登录 → 新建房间 → 以 mode=duplex 申请通话令牌 → 加入 LiveKit 房间并等待语音 AI →
 「说」两句话（用 speech 服务合成）→ 录下 AI 的语音并转写 → 检查字幕和 Matrix 通话记录。
@@ -22,8 +22,9 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--user", required=True)
 ap.add_argument("--password", required=True)
 ap.add_argument("--host", default="192.168.3.7")
-ap.add_argument("--speech", default="http://127.0.0.1:8091/v1", help="用来合成提问、转写回答的 speech 服务")
+ap.add_argument("--gateway-token", required=True, help="servers/.env 的 MODEL_GATEWAY_TOKEN（合成提问、转写回答）")
 args = ap.parse_args()
+GH = {"Authorization": f"Bearer {args.gateway_token}"}
 
 HS = f"http://{args.host}:50000"
 AUTH = f"http://{args.host}:50001"
@@ -114,7 +115,7 @@ async def main():
 
         await quiet(3)
         for q in QUESTIONS:
-            r = await c.post(f"{args.speech}/audio/speech", json={"input": q, "response_format": "wav", "voice": "60"})
+            r = await c.post(f"http://{args.host}:50004/v1/audio/speech", headers=GH, json={"input": q, "response_format": "wav", "voice": "60"})
             with wave.open(io.BytesIO(r.content)) as w:
                 pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) * 0.5
             print(f"    我：{q}", flush=True)
@@ -127,7 +128,7 @@ async def main():
             lvl = np.abs(out.astype(np.float32))
             frames = lvl[: len(lvl) // 480 * 480].reshape(-1, 480).mean(1)
             first = int(np.argmax(frames > 300)) if (frames > 300).any() else -1
-            text = (await c.post(f"{args.speech}/audio/transcriptions",
+            text = (await c.post(f"http://{args.host}:50004/v1/audio/transcriptions", headers=GH,
                                  files={"file": ("a.wav", wav_bytes(out, RATE))})).json()["text"]
             assert len(text) >= 6, f"AI 没有正常回答（转写：{text!r}）"
             lat = first * 480 / RATE - (len(pcm) / RATE) if first >= 0 else float("nan")
@@ -135,7 +136,7 @@ async def main():
 
         # 插话：让 AI 讲长故事，开口 3 秒后说“请暂停一下”，看 AI 多快停下
         async def tts(text: str) -> np.ndarray:
-            r = await c.post(f"{args.speech}/audio/speech", json={"input": text, "response_format": "wav", "voice": "60"})
+            r = await c.post(f"http://{args.host}:50004/v1/audio/speech", headers=GH, json={"input": text, "response_format": "wav", "voice": "60"})
             with wave.open(io.BytesIO(r.content)) as w:
                 return np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) * 0.5
 

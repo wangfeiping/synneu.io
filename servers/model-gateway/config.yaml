@@ -1,0 +1,42 @@
+# 模型网关配置。${变量} / ${变量:-默认值} 从环境变量读取；密钥和令牌只放在 .env，不写在这里。
+
+# ── 供应商：实际提供模型的服务 ──────────────────────────────
+providers:
+  ollama:
+    type: openai                 # OpenAI 兼容接口；第三方兼容供应商也用这个类型，加 api_key 和 paid: true
+    base_url: http://127.0.0.1:11434/v1
+    max_concurrency: 3           # 同时发给它的请求数；其余排队，实时语音优先
+    reserved_realtime: 1         # 其中只留给实时语音的名额
+  speech:
+    type: openai
+    base_url: http://127.0.0.1:8091/v1
+  anthropic:
+    type: anthropic
+    base_url: https://api.anthropic.com
+    api_key: ${ANTHROPIC_API_KEY:-}
+    paid: true                   # 计入调用方的付费额度
+
+# ── 模型：调用方使用的名字 → 供应商和实际模型 ─────────────────
+# defaults：调用方没有指定时使用的参数。kind：chat（默认）/ stt / tts / embedding
+models:
+  chat-default: {provider: ollama, model: "${QWEN_MODEL:-qwen3.5:9b}", defaults: {reasoning_effort: none}}
+  voice-chat: {provider: ollama, model: "${VOICE_LLM_MODEL:-qwen3.5:9b}", defaults: {reasoning_effort: none}}
+  vision: {provider: ollama, model: "${VISION_MODEL:-qwen3-vl:32b}"}
+  claude: {provider: anthropic, model: "${CLAUDE_MODEL:-claude-opus-5-5}", defaults: {reasoning_effort: medium}}
+  stt: {provider: speech, model: sense-voice, kind: stt}
+  tts: {provider: speech, model: kokoro, kind: tts}
+  # 实际模型名也能直接用（Mac 上的 ZeroClaw 和旧配置在用）
+  "qwen3.5:9b": {provider: ollama, model: "qwen3.5:9b"}
+  "qwen3.5:35b": {provider: ollama, model: "qwen3.5:35b"}
+  "qwen3-vl:32b": {provider: ollama, model: "qwen3-vl:32b"}
+  sense-voice: {provider: speech, model: sense-voice, kind: stt}
+  kokoro: {provider: speech, model: kokoro, kind: tts}
+
+# ── 调用方：每个一个令牌；没有设置令牌的不启用 ─────────────────
+# models：允许使用的模型。paid_tokens_per_day：付费模型每天的 token 上限（输入 + 输出），默认 0 = 不能用付费模型
+clients:
+  qwen-bot: {token: "${GATEWAY_TOKEN_QWEN:-}", models: [chat-default]}
+  claude-bot: {token: "${GATEWAY_TOKEN_CLAUDE:-}", models: [claude], paid_tokens_per_day: "${CLAUDE_TOKENS_PER_DAY:-500000}"}
+  voice-agent: {token: "${GATEWAY_TOKEN_VOICE:-}", models: [voice-chat, stt, tts], priority: realtime}
+  duplex-agent: {token: "${GATEWAY_TOKEN_DUPLEX:-}", models: [stt], priority: realtime}
+  mac: {token: "${MODEL_GATEWAY_TOKEN:-}", models: [chat-default, voice-chat, vision, stt, tts, "qwen3.5:9b", "qwen3.5:35b", "qwen3-vl:32b", sense-voice, kokoro]}

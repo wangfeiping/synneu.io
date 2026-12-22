@@ -10,7 +10,7 @@ GPU 上只有一个模型实例，同一时间只能有一路通话，忙时返�
 
 附带：
   - 发布 lk.agent.state（listening/speaking）和 lk.transcription 字幕，App 现有的通话界面直接可用
-  - 用户说的话用简单的能量 VAD 切段，交给 speech 服务（SenseVoice）转写，用作字幕和通话记录
+  - 用户说的话用简单的能量 VAD 切段，经 model-gateway 交给 SenseVoice 转写，用作字幕和通话记录
   - 通话记录以语音 AI 账号写回 Matrix 房间（m.notice，io.synneu.voice_transcript）
 """
 
@@ -45,7 +45,8 @@ LK_SECRET = os.environ["LIVEKIT_API_SECRET"]
 # 调用 /v1/join 需要的共享密钥（rtc-auth 也配置同一个值）
 JOIN_SECRET = os.environ.get("DUPLEX_JOIN_SECRET") or LK_SECRET
 OMNI_WS = os.environ.get("OMNI_WS_URL", "ws://127.0.0.1:9060/backend")
-SPEECH_URL = os.environ.get("SPEECH_BASE_URL", "http://127.0.0.1:8091/v1").rstrip("/")
+GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://127.0.0.1:50004/v1").rstrip("/")
+GATEWAY_TOKEN = os.environ.get("GATEWAY_TOKEN", "")
 HS = os.environ.get("HOMESERVER_URL", "http://127.0.0.1:50000").rstrip("/")
 MX_USER = os.environ.get("MATRIX_USER", "")
 MX_PASSWORD = os.environ.get("MATRIX_PASSWORD", "")
@@ -176,7 +177,9 @@ async def transcribe(seg: np.ndarray) -> str:
         w.setframerate(IN_RATE)
         w.writeframes((np.clip(seg, -1, 1) * 32767).astype(np.int16).tobytes())
     try:
-        r = await http.post(f"{SPEECH_URL}/audio/transcriptions", files={"file": ("u.wav", buf.getvalue())})
+        r = await http.post(f"{GATEWAY_URL}/audio/transcriptions", files={"file": ("u.wav", buf.getvalue())},
+                            headers={"Authorization": f"Bearer {GATEWAY_TOKEN}"})
+        r.raise_for_status()
         return (r.json().get("text") or "").strip()
     except Exception as e:  # noqa: BLE001 —— 转写失败只影响字幕
         log.warning("transcribe failed: %s", e)

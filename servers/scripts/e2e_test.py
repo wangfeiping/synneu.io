@@ -6,7 +6,7 @@
           → 检查 Matrix 房间里收到了 @voice 发的通话记录
 
 依赖：pip install livekit httpx numpy
-用法：python e2e_test.py --user tester --password xxx [--host 127.0.0.1]
+用法：python e2e_test.py --user tester --password xxx --gateway-token xxx [--host 127.0.0.1]
 """
 
 import argparse
@@ -26,12 +26,14 @@ ap.add_argument("--password", required=True)
 ap.add_argument("--host", default="127.0.0.1")
 ap.add_argument("--server-name", default="synneu.io")
 ap.add_argument("--question", default="你好，请问一加一等于几？")
+ap.add_argument("--gateway-token", required=True, help="servers/.env 的 MODEL_GATEWAY_TOKEN（合成提问、转写回答）")
 ap.add_argument("--skip-text", action="store_true")
 args = ap.parse_args()
 
 HS = f"http://{args.host}:50000"
 AUTH = f"http://{args.host}:50001"
-SPEECH = "http://127.0.0.1:8091"  # speech 只监听本机，测试脚本在服务器上运行
+GW = f"http://{args.host}:50004/v1"
+GH = {"Authorization": f"Bearer {args.gateway_token}"}
 QWEN = f"@qwen:{args.server_name}"
 
 
@@ -90,7 +92,7 @@ async def text_test(c, h) -> str:
 
 
 async def tts_wav(c, text) -> tuple[np.ndarray, int]:
-    r = await c.post(f"{SPEECH}/v1/audio/speech", json={"input": text, "response_format": "wav", "voice": "60"})
+    r = await c.post(f"{GW}/audio/speech", headers=GH, json={"input": text, "response_format": "wav", "voice": "60"})
     with wave.open(io.BytesIO(r.content)) as w:
         return np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16), w.getframerate()
 
@@ -177,7 +179,7 @@ async def voice_test(c, h, room_id):
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000); w.writeframes(audio.tobytes())
-    r = await c.post(f"{SPEECH}/v1/audio/transcriptions", files={"file": ("a.wav", buf.getvalue(), "audio/wav")})
+    r = await c.post(f"{GW}/audio/transcriptions", headers=GH, files={"file": ("a.wav", buf.getvalue(), "audio/wav")})
     ok(f"AI 语音回答转写：{r.json()['text']}")
     await room.disconnect()
 
