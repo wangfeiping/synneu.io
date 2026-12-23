@@ -42,6 +42,8 @@ log = logging.getLogger("duplex-agent")
 LK_URL = os.environ.get("LIVEKIT_URL", "ws://127.0.0.1:50002")
 LK_KEY = os.environ["LIVEKIT_API_KEY"]
 LK_SECRET = os.environ["LIVEKIT_API_SECRET"]
+# 对方意外掉线后等多久（秒）；不超过 livekit.yaml 的 departure_timeout，否则房间先关闭
+RECONNECT_GRACE = int(os.environ.get("RECONNECT_GRACE", "200"))
 # 调用 /v1/join 需要的共享密钥（rtc-auth 也配置同一个值）
 JOIN_SECRET = os.environ.get("DUPLEX_JOIN_SECRET") or LK_SECRET
 GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://127.0.0.1:50004/v1").rstrip("/")
@@ -197,6 +199,7 @@ class DuplexCall:
         self.playback: asyncio.Queue[np.ndarray] = asyncio.Queue()
         self.ws = None
         self.done = asyncio.Event()
+        self.lost = False  # 对方掉线，正在等他重连
         self.ai_speaking = False
         self.turn_text = ""
         self.segment_id = ""
@@ -252,16 +255,41 @@ class DuplexCall:
     async def _run(self) -> None:
         caller_track: asyncio.Future[rtc.Track] = asyncio.get_running_loop().create_future()
 
+        uplink: asyncio.Task | None = None
+        leaving: asyncio.TimerHandle | None = None
+
+        @self.room.on("participant_connected")
+        def _on_back(p: rtc.RemoteParticipant) -> None:
+            nonlocal leaving
+            if p.identity == self.caller and leaving:
+                log.info("caller is back")
+                leaving.cancel()
+                leaving = None
+                self.lost = False
+
         @self.room.on("track_subscribed")
         def _on_track(track: rtc.Track, pub, participant: rtc.RemoteParticipant) -> None:
-            if participant.identity == self.caller and track.kind == rtc.TrackKind.KIND_AUDIO and not caller_track.done():
-                caller_track.set_result(track)
+            if participant.identity == self.caller and track.kind == rtc.TrackKind.KIND_AUDIO:
+                nonlocal uplink
+                if not caller_track.done():
+                    caller_track.set_result(track)
+                elif uplink:  # 断线重连后是一条新的音轨
+                    uplink.cancel()
+                    uplink = asyncio.create_task(self._uplink(track))
 
         @self.room.on("participant_disconnected")
         def _on_left(p: rtc.RemoteParticipant) -> None:
-            if p.identity == self.caller:
+            nonlocal leaving
+            if p.identity != self.caller:
+                return
+            if p.disconnect_reason == rtc.DisconnectReason.CLIENT_INITIATED:
                 log.info("caller left")
                 self.done.set()
+            elif leaving is None and p.disconnect_reason != rtc.DisconnectReason.DUPLICATE_IDENTITY:
+                # 网络中断（换 Wi-Fi、丢失 IPv6）：等对方重连，超时才结束，让出唯一的一路
+                log.info("caller lost (%s), waiting %ds", p.disconnect_reason, RECONNECT_GRACE)
+                self.lost = True
+                leaving = asyncio.get_running_loop().call_later(RECONNECT_GRACE, self.done.set)
 
         @self.room.on("disconnected")
         def _on_disc(*_) -> None:
@@ -292,17 +320,24 @@ class DuplexCall:
                 break
             if m.get("type") in ("error", "session.closed"):
                 raise RuntimeError(f"omni session.init failed: {m}")
-        track = await asyncio.wait_for(caller_track, timeout=30)
+        ended = asyncio.create_task(self.done.wait())
+        await asyncio.wait({caller_track, ended}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+        ended.cancel()
+        if self.done.is_set():
+            return
+        if not caller_track.done():
+            raise TimeoutError("caller has no audio track")
+        track = caller_track.result()
         log.info("session ready (room=%s caller=%s)", self.room_name, self.caller)
         await self._set_state("listening")
 
         tasks = [
-            asyncio.create_task(self._uplink(track)),
             asyncio.create_task(self._downlink()),
             asyncio.create_task(self._player()),
         ]
+        uplink = asyncio.create_task(self._uplink(track))
         await self.done.wait()
-        for t in tasks:
+        for t in (*tasks, uplink):
             t.cancel()
 
     async def _uplink(self, track: rtc.Track) -> None:
@@ -460,6 +495,15 @@ async def join(req: JoinRequest, authorization: str = Header("")):
         if current is not None:
             if current.room_name == req.room and current.caller == req.caller:
                 return {"ok": True, "already": True}
+            if current.caller == req.caller and current.lost:
+                # 上一通掉线后还在等他重连，而他重新拨打了：结束上一通
+                log.info("same caller redialled, ending room=%s", current.room_name)
+                current.done.set()
+                for _ in range(50):
+                    if current is None:
+                        break
+                    await asyncio.sleep(0.1)
+        if current is not None:
             raise HTTPException(409, "真全双工通话正忙（GPU 上同一时间只能有一路），请稍后再试或使用标准语音")
         call = DuplexCall(req.room, req.matrix_room_id, req.caller)
         current = call

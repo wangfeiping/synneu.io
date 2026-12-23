@@ -215,7 +215,7 @@ class _RoomListView extends ConsumerWidget {
       if (mode == null || !context.mounted) return;
       await ensureBackgroundAllowed(context);
       final roomId = await mx.openDirectChat(mx.normalizeUserId('voice'));
-      ref.read(voiceCallServiceProvider).start(mx.activeSession!, roomId: roomId, mode: mode);
+      ref.read(voiceCallServiceProvider).start(mx.sessionForCall, roomId: roomId, mode: mode);
       if (context.mounted) context.push('/im/call');
     } catch (e) {
       if (context.mounted) {

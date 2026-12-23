@@ -16,12 +16,13 @@ class ConnectionKeeper extends ChangeNotifier with WidgetsBindingObserver {
   static const _prefsKey = 'im.keep_alive';
 
   final MatrixService _mx;
+  final VoidCallback? onNetworkChanged; // 通话中的电话也要换地址
   bool _enabled = true;
   bool _running = false;
   Future<void> _pending = Future.value();
   Timer? _debounce;
 
-  ConnectionKeeper(this._mx) {
+  ConnectionKeeper(this._mx, {this.onNetworkChanged}) {
     WidgetsBinding.instance.addObserver(this);
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'networkChanged') _onNetworkChanged();
@@ -67,7 +68,10 @@ class ConnectionKeeper extends ChangeNotifier with WidgetsBindingObserver {
   void _onNetworkChanged() {
     _mx.networkChanging();
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 500), _mx.reconnect);
+    _debounce = Timer(const Duration(milliseconds: 500), () {
+      _mx.reconnect();
+      onNetworkChanged?.call();
+    });
   }
 
   @override

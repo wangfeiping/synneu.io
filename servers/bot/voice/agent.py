@@ -17,8 +17,9 @@ import logging
 import os
 
 import httpx
+from livekit import rtc
 from livekit.agents import (
-    Agent, AgentServer, AgentSession, ConversationItemAddedEvent, JobContext, JobProcess, JobRequest, cli,
+    Agent, AgentServer, AgentSession, CloseEvent, ConversationItemAddedEvent, JobContext, JobProcess, JobRequest, cli,
 )
 from livekit.plugins import openai, silero
 
@@ -149,6 +150,17 @@ async def entrypoint(ctx: JobContext) -> None:
             who = "🎙 你" if role == "user" else f"🔊 {DISPLAY_NAME if OPERATOR else 'AI'}"
             asyncio.create_task(poster.send(f"{who}：{text}"))
 
+    @session.on("close")
+    def _on_close(ev: CloseEvent) -> None:
+        # 对方挂断：房间会为掉线重连保留几分钟，这里主动收掉，否则马上重拨会进到没有 AI 应答的旧房间
+        async def end() -> None:
+            if not any(p.identity != caller and p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD
+                       for p in ctx.room.remote_participants.values()):
+                await ctx.delete_room()
+            ctx.shutdown(reason=f"session closed: {ev.reason}")
+        closing.append(asyncio.create_task(end()))
+
+    closing: list[asyncio.Task] = []
     await session.start(agent=agent, room=ctx.room)
     await session.say(VOICE.get("greeting") or f"你好，我是{DISPLAY_NAME}。")
 

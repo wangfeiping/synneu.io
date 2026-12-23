@@ -132,7 +132,7 @@ keys:
   ${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}
 room:
   empty_timeout: 300
-  departure_timeout: 20
+  departure_timeout: 200  # 通话中掉线后给对方留的重连时间
 logging:
   level: info
 EOF

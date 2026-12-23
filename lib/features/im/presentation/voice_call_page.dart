@@ -138,6 +138,7 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
     final cs = Theme.of(context).colorScheme;
 
     final (statusText, statusIcon) = switch (call.state) {
+      _ when call.inCall && call.reconnecting => ('网络中断，正在重连…', Icons.sync_problem),
       CallState.connecting => ('正在连接…', Icons.sync),
       CallState.waitingAgent => ('等待语音助手加入…', Icons.hourglass_top),
       CallState.active => switch (call.agentState) {

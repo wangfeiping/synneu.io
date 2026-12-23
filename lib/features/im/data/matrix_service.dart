@@ -54,10 +54,12 @@ class MatrixService extends ChangeNotifier {
 
   ImSession? get session => _session;
 
-  /// 地址换成当前可用线路的会话（打电话用）
-  ImSession? get activeSession {
+  /// 地址换成当前可用线路的会话
+  ImSession? get activeSession => _withLan(_onLan);
+
+  ImSession? _withLan(bool lan) {
     final s = _session;
-    if (s == null || !_onLan) return s;
+    if (s == null || !lan) return s;
     return ImSession(
       homeserver: _lan!.homeserver,
       rtcAuthUrl: _lan.rtcAuthUrl,
@@ -65,6 +67,14 @@ class MatrixService extends ChangeNotifier {
       accessToken: s.accessToken,
       deviceId: s.deviceId,
     );
+  }
+
+  /// 打电话用的线路：在家里优先走局域网 IPv4，不受手机丢失 IPv6 的影响
+  Future<ImSession?> sessionForCall() async {
+    final s = _session;
+    if (s == null || !_hasFallback) return s;
+    final lan = await _verifyLan(limit: const Duration(milliseconds: 1500));
+    return _session == null ? null : _withLan(lan);
   }
 
   String get _base => activeSession!.homeserver;
@@ -188,16 +198,14 @@ class MatrixService extends ChangeNotifier {
           }),
         )
         .timeout(const Duration(seconds: 15));
-    var onLan = false;
+    // 默认地址不通时先核对局域网地址，避免等到登录请求超时
+    final lan = _lan;
+    final onLan = lan != null && hs == lan.primaryHomeserver && !await _reachable(hs) && await _verifyLan();
     http.Response res;
     try {
-      res = await post(hs);
+      res = await post(onLan ? lan.homeserver : hs);
     } catch (e) {
-      if (_lan == null || hs != _lan.primaryHomeserver || !await _verifyLan()) {
-        throw MatrixException(0, 'M_CONNECTION', describeError(e));
-      }
-      onLan = true;
-      res = await post(_lan.homeserver);
+      throw MatrixException(0, 'M_CONNECTION', describeError(e));
     }
     final j = _decode(res);
     _session = ImSession(
@@ -289,13 +297,13 @@ class MatrixService extends ChangeNotifier {
   }
 
   /// 用随机数核对局域网地址上确实是自己的服务器（rtc-auth 的 /v1/identity）
-  Future<bool> _verifyLan() async {
+  Future<bool> _verifyLan({Duration limit = const Duration(seconds: 4)}) async {
     final rnd = Random.secure();
     final nonce = [for (var i = 0; i < 16; i++) rnd.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
     try {
       final res = await http
           .get(Uri.parse('${_lan!.rtcAuthUrl}/v1/identity?nonce=$nonce'))
-          .timeout(const Duration(seconds: 4));
+          .timeout(limit);
       final proof = Hmac(sha256, utf8.encode(_lan.identityKey)).convert(utf8.encode('synneu-identity:$nonce'));
       return res.statusCode == 200 && (jsonDecode(res.body) as Map)['proof'] == '$proof';
     } catch (_) {
@@ -319,6 +327,8 @@ class MatrixService extends ChangeNotifier {
 
   Future<void> _syncLoop(int gen) async {
     var backoff = 1;
+    // IPv6 有地址但实际不通时，直接请求要等到超时；先花最多几秒选好线路
+    if (_since == null && !_onLan) await _selectEndpoint();
     while (gen == _syncGeneration && _session != null) {
       try {
         // 每一轮都重新核对：手机可能已经换到别的局域网

@@ -18,7 +18,9 @@ import android.os.PowerManager
  *
  * - 类型 microphone|mediaPlayback：Android 11+ 应用进入后台后，只有带 microphone 类型前台服务的应用才能继续录音；
  *   Android 14+ 必须在清单里声明类型并在前台时启动（用户点通话时启动，满足条件）
- * - PARTIAL_WAKE_LOCK：息屏后 CPU 不休眠；Wi-Fi 低延迟锁：不让 Wi-Fi 进省电模式导致丢包断线
+ * - PARTIAL_WAKE_LOCK：息屏后 CPU 不休眠
+ * - Wi-Fi 低延迟锁只在亮屏时有效，所以另加一把高性能锁，不让 Wi-Fi 在息屏后进省电模式导致丢包断线
+ * - MulticastLock：息屏后仍能收到路由器通告，尽量不丢 IPv6（同 ConnectionService，用户可能关掉了那个服务）
  * - 通知栏常驻“通话中”，点按回到 App，带“挂断”按钮
  *
  * 和 TTS 用的 flutter_foreground_task（dataSync 类型）分开，两者可以同时运行。
@@ -44,6 +46,8 @@ class CallService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var wifiPerfLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -118,11 +122,24 @@ class CallService : Service() {
                 acquire(6 * 60 * 60 * 1000L) // 最长 6 小时，和通话令牌有效期一致
             }
         }
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         if (wifiLock == null) {
-            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
             else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
             wifiLock = wm.createWifiLock(mode, "synneu:call").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+        if (wifiPerfLock == null) {
+            @Suppress("DEPRECATION")
+            wifiPerfLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "synneu:call-perf").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+        if (multicastLock == null) {
+            multicastLock = wm.createMulticastLock("synneu:call").apply {
                 setReferenceCounted(false)
                 acquire()
             }
@@ -134,5 +151,9 @@ class CallService : Service() {
         wakeLock = null
         wifiLock?.takeIf { it.isHeld }?.release()
         wifiLock = null
+        wifiPerfLock?.takeIf { it.isHeld }?.release()
+        wifiPerfLock = null
+        multicastLock?.takeIf { it.isHeld }?.release()
+        multicastLock = null
     }
 }

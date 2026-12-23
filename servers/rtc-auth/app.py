@@ -4,7 +4,8 @@
 如果指定了 Matrix 房间，还要校验用户是不是该房间成员，然后签发 LiveKit JWT：
 
   - LiveKit identity = Matrix 用户 ID（如 @me:synneu.io）：文字和语音共用一套账号
-  - 每个 Matrix 房间对应一个 LiveKit 房间（mx_<hash>）
+  - 每通电话对应一个 LiveKit 房间：App 每次拨打生成唯一的 call_id，断线重连时带同一个，回到同一个房间和同一个 AI；
+    没带 call_id 时每个 Matrix 房间对应一个 LiveKit 房间
   - agent=true 时在令牌里写入 RoomAgentDispatch：房间创建时 LiveKit 自动把语音 AI 派发进来
   - mode=duplex（真全双工）时不走 agent 派发，而是通知 duplex-agent 加入房间（端到端语音模型，单路）
 
@@ -26,7 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from livekit import api
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 log = logging.getLogger("rtc-auth")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -60,6 +61,7 @@ http = httpx.AsyncClient(timeout=10)
 
 class TokenRequest(BaseModel):
     room_id: str | None = None   # Matrix 房间 ID；为空则使用用户自己的私人语音房间
+    call_id: str | None = Field(None, pattern="^[0-9a-f]{32}$")  # 这通电话的唯一 ID，重连时不变
     agent: bool = True           # 是否派发语音 AI 进房间
     agent_name: str | None = None  # 指定语音 AI；为空则按房间成员自动选择（有 @mac 就派 mac-ai）
     mode: Literal["standard", "duplex"] = "standard"  # standard：识别→LLM→合成；duplex：端到端真全双工
@@ -159,6 +161,10 @@ async def voice_token(req: TokenRequest, authorization: str = Header(""), host: 
             )
     else:
         room = _room_name("me", user_id)
+
+    if req.call_id:
+        # 带上用户 ID 一起算：别人拿到 call_id 也进不了这通电话
+        room = _room_name("call", f"{room}|{user_id}|{req.call_id}")
 
     name = user_id
     r = await _mx_get(f"/_matrix/client/v3/profile/{quote(user_id)}/displayname", mx_token)

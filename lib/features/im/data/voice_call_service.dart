@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
 import '../domain/im_models.dart';
+import 'matrix_service.dart';
 
 enum CallState { idle, connecting, waitingAgent, active, ended, error }
 
@@ -66,6 +68,14 @@ class VoiceCallService extends ChangeNotifier {
   AgentState _agentState = AgentState.unknown;
   String? _error;
   String? _roomId;
+  String? _callId;
+  Future<ImSession?> Function()? _endpoint;
+  Uri? _livekitUrl;
+  bool _withAgent = true;
+  bool _reconnecting = false;
+  bool _rejoining = false;
+  Timer? _takeOver;
+  int _callGen = 0; // 每次拨打、挂断加一：让上一通电话里还没完成的重连作废
   bool _muted = false;
   CallMode _mode = CallMode.standard;
   AudioRoute _route = AudioRoute.speaker;
@@ -83,7 +93,13 @@ class VoiceCallService extends ChangeNotifier {
   AgentState get agentState => _agentState;
   String? get error => _error;
   String? get matrixRoomId => _roomId;
+
+  /// 这通电话的唯一 ID：断线重连时不变，凭它回到同一个 AI；重新拨打会换新的
+  String? get callId => _callId;
   bool get muted => _muted;
+
+  /// 通话中网络断了，正在自动重连
+  bool get reconnecting => _reconnecting;
   CallMode get mode => _mode;
   AudioRoute get route => _route;
   List<AudioRoute> get routes => _routes;
@@ -100,16 +116,22 @@ class VoiceCallService extends ChangeNotifier {
 
   String? agentIdentity;
 
-  /// 发起通话。[roomId] 为 Matrix 房间 ID，通话文字记录会写回该房间。
-  Future<void> start(ImSession session, {String? roomId, bool withAgent = true, CallMode mode = CallMode.standard}) async {
+  /// 发起通话。[endpoint] 返回当前可用的服务器地址和登录凭据，重连时会再次调用；
+  /// [roomId] 为 Matrix 房间 ID，通话文字记录会写回该房间。
+  Future<void> start(Future<ImSession?> Function() endpoint, {String? roomId, bool withAgent = true, CallMode mode = CallMode.standard}) async {
     if (inCall) return;
+    final gen = ++_callGen;
+    _endpoint = endpoint;
+    _withAgent = withAgent;
     _mode = mode;
     _roomId = roomId;
+    _callId = _newCallId();
     _error = null;
     _transcripts.clear();
     _agentState = AgentState.unknown;
     agentIdentity = null;
     _muted = false;
+    _reconnecting = false;
     _setState(CallState.connecting);
 
     try {
@@ -139,64 +161,180 @@ class VoiceCallService extends ChangeNotifier {
         _routeChannel.setMethodCallHandler(_onNativeCall);
       }
 
-      final res = await http
-          .post(
-            Uri.parse('${session.rtcAuthUrl}/v1/voice/token'),
-            headers: {
-              'Authorization': 'Bearer ${session.accessToken}',
-              'Content-Type': 'application/json',
-            },
-            body: jsonEncode({'room_id': roomId, 'agent': withAgent, 'mode': mode.name}),
-          )
-          .timeout(const Duration(seconds: 15));
-      if (res.statusCode != 200) {
-        final body = utf8.decode(res.bodyBytes);
-        String detail = body;
-        try {
-          detail = '${(jsonDecode(body) as Map<String, dynamic>)['detail'] ?? body}';
-        } catch (_) {}
-        throw Exception(res.statusCode == 409 || res.statusCode == 503 ? detail : '获取通话令牌失败（${res.statusCode}）：$detail');
-      }
-      final info = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-      // 服务端可能改用其他模式（例如和 @mac 通话时真全双工不能调用工具，改为标准语音）
-      if (info['mode'] == CallMode.standard.name && _mode != CallMode.standard) {
-        _mode = CallMode.standard;
-        notifyListeners();
-      }
-
-      final room = Room(
-        roomOptions: const RoomOptions(
-          adaptiveStream: true,
-          dynacast: true,
-          defaultAudioCaptureOptions: AudioCaptureOptions(
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          ),
-        ),
-      );
-      _room = room;
-      _listener = room.createListener();
-      _bindEvents(room);
-      room.registerTextStreamHandler('lk.transcription', _onTranscription);
-
-      await room.connect(info['url'] as String, info['token'] as String);
-      await room.localParticipant?.setMicrophoneEnabled(true);
       _userPicked = false;
-      await _refreshRoutes(autoSelect: true);
+      await _join(gen);
+      if (gen != _callGen) return; // 连接途中挂断了
       if (!_nativeRoutes) {
         _deviceSub = Hardware.instance.onDeviceChange.stream.listen((_) => _refreshRoutes(autoSelect: true));
       }
       _startedAt = DateTime.now();
-
-      for (final p in room.remoteParticipants.values) {
-        _onRemote(p);
-      }
       _setState(withAgent && agentIdentity == null ? CallState.waitingAgent : CallState.active);
     } catch (e) {
-      _error = '$e';
+      if (gen != _callGen) return;
+      _error = MatrixService.describeError(e);
       await _cleanup();
       _setState(CallState.error);
+    }
+  }
+
+  /// 换取令牌并加入 LiveKit 房间（首次拨打和断线后重新加入都用它）
+  Future<void> _join(int gen) async {
+    final ep = await _endpoint?.call();
+    if (ep == null) throw Exception('还没有登录');
+    final info = await _fetchToken(ep);
+    // 服务端可能改用其他模式（例如和 @mac 通话时真全双工不能调用工具，改为标准语音）
+    if (info['mode'] == CallMode.standard.name && _mode != CallMode.standard) {
+      _mode = CallMode.standard;
+      notifyListeners();
+    }
+    final url = info['url'] as String;
+    // 服务端默认按 App 访问它的主机名返回地址；配置成固定地址时不换
+    _livekitUrl = Uri.parse(url).host == Uri.parse(ep.rtcAuthUrl).host ? Uri.parse(url) : null;
+    if (gen != _callGen) return;
+
+    final room = Room(
+      roomOptions: const RoomOptions(
+        adaptiveStream: true,
+        dynacast: true,
+        defaultAudioCaptureOptions: AudioCaptureOptions(
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        ),
+      ),
+    );
+    _room = room;
+    _listener = room.createListener();
+    _bindEvents(room);
+    room.registerTextStreamHandler('lk.transcription', _onTranscription);
+
+    await room.connect(url, info['token'] as String).timeout(const Duration(seconds: 15));
+    if (gen != _callGen) return;
+    await room.localParticipant?.setMicrophoneEnabled(!_muted);
+    await _refreshRoutes(autoSelect: true);
+    for (final p in room.remoteParticipants.values) {
+      _onRemote(p);
+    }
+  }
+
+  static String _newCallId() {
+    final r = Random.secure();
+    return List.generate(16, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  Future<Map<String, dynamic>> _fetchToken(ImSession ep) async {
+    final res = await http
+        .post(
+          Uri.parse('${ep.rtcAuthUrl}/v1/voice/token'),
+          headers: {
+            'Authorization': 'Bearer ${ep.accessToken}',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({'room_id': _roomId, 'call_id': _callId, 'agent': _withAgent, 'mode': _mode.name}),
+        )
+        .timeout(const Duration(seconds: 15));
+    if (res.statusCode != 200) {
+      final body = utf8.decode(res.bodyBytes);
+      String detail = body;
+      try {
+        detail = '${(jsonDecode(body) as Map<String, dynamic>)['detail'] ?? body}';
+      } catch (_) {}
+      throw Exception(res.statusCode == 409 || res.statusCode == 503 ? detail : '获取通话令牌失败（${res.statusCode}）：$detail');
+    }
+    return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+  }
+
+  // ── 断线重连 ───────────────────────────────────────────────────
+  // LiveKit 会自己重连，但一直用拨号时的地址，这里在每次尝试前换成当前能用的地址（局域网 IPv4 / 公网 IPv6）。
+  // 断得久了它的重连流程会卡住（实测断网 80 秒后不再恢复，也不报失败），所以超过 [_takeOverAfter] 就由这里接管：
+  // 丢掉旧连接，带着同一个通话 ID 重新换令牌，回到同一个房间，AI 会在房间里等着（比 [_rejoinLimit] 稍久）。
+
+  /// 重新选择重连用的地址（重连开始、每次尝试前、网络变化时）
+  Future<void> updateServer() async {
+    final base = _livekitUrl;
+    final room = _room;
+    if (base == null || room == null) return;
+    final ep = await _endpoint?.call();
+    if (ep == null || !identical(room, _room)) return;
+    // 库没有公开换地址的接口；升级 livekit_client 时要确认它仍在每次重连时读取 engine.url
+    // ignore: invalid_use_of_internal_member
+    room.engine.url = base.replace(host: Uri.parse(ep.rtcAuthUrl).host).toString();
+  }
+
+  void _onReconnecting() {
+    if (_rejoining) return;
+    _reconnecting = true;
+    final gen = _callGen;
+    _takeOver ??= Timer(_takeOverAfter, () => _rejoin(gen));
+    notifyListeners();
+    updateServer();
+  }
+
+  Future<void> _onReconnected(Room room) async {
+    if (!identical(room, _room) || _rejoining) return;
+    _takeOver?.cancel();
+    _takeOver = null;
+    _reconnecting = false;
+    for (final p in room.remoteParticipants.values) {
+      _onRemote(p);
+    }
+    notifyListeners();
+    await _refreshRoutes(autoSelect: true);
+    // 真全双工的 AI 由 rtc-auth 通知加入：断得太久它已经离开时，重新请它进来（还在时服务端不会重复加入）
+    if (_mode != CallMode.duplex || !_withAgent) return;
+    await Future<void>.delayed(const Duration(seconds: 3));
+    if (!identical(room, _room) || agentIdentity != null) return;
+    try {
+      final ep = await _endpoint?.call();
+      if (ep != null) await _fetchToken(ep);
+    } catch (e) {
+      debugPrint('recall duplex agent: $e');
+    }
+  }
+
+  static const _takeOverAfter = Duration(seconds: 20);
+  static const _rejoinLimit = Duration(minutes: 3);
+
+  /// 接管重连：保持通话界面和前台服务，继续尝试重新加入
+  Future<void> _rejoin(int gen) async {
+    if (gen != _callGen || _rejoining) return;
+    _rejoining = true;
+    _takeOver?.cancel();
+    _takeOver = null;
+    try {
+      await _rejoinLoop(gen);
+    } finally {
+      if (gen == _callGen) _rejoining = false; // 挂断、重新拨打时已经重置
+    }
+  }
+
+  Future<void> _rejoinLoop(int gen) async {
+    final end = DateTime.now().add(_rejoinLimit);
+    _reconnecting = true;
+    _agentState = AgentState.unknown;
+    agentIdentity = null;
+    notifyListeners();
+    while (gen == _callGen) {
+      await _closeRoom(leave: false);
+      if (gen != _callGen) return;
+      try {
+        await _join(gen);
+        if (gen != _callGen) return;
+        _reconnecting = false;
+        _setState(_withAgent && agentIdentity == null ? CallState.waitingAgent : CallState.active);
+        return;
+      } catch (e) {
+        debugPrint('rejoin: $e');
+        if (gen != _callGen) return;
+        if (DateTime.now().isAfter(end)) {
+          _error = '网络中断太久，通话已结束：${MatrixService.describeError(e)}';
+          _callGen++;
+          await _cleanup();
+          _setState(CallState.error);
+          return;
+        }
+      }
+      await Future<void>.delayed(const Duration(seconds: 2));
     }
   }
 
@@ -211,7 +349,25 @@ class VoiceCallService extends ChangeNotifier {
           notifyListeners();
         }
       })
-      ..on<RoomDisconnectedEvent>((_) async {
+      ..on<RoomResumingEvent>((_) => _onReconnecting())
+      ..on<RoomReconnectingEvent>((_) => _onReconnecting())
+      ..on<RoomAttemptReconnectEvent>((_) => _onReconnecting())
+      ..on<RoomReconnectedEvent>((_) => _onReconnected(room))
+      ..on<RoomDisconnectedEvent>((e) async {
+        if (!identical(room, _room)) return; // 已经挂断或正在重新加入
+        // 首次连接失败由 start() 处理；重新加入失败由 _rejoin() 处理
+        if (_state == CallState.connecting || _rejoining) return;
+        const ended = {
+          DisconnectReason.clientInitiated,
+          DisconnectReason.participantRemoved,
+          DisconnectReason.roomDeleted,
+          DisconnectReason.duplicateIdentity,
+        };
+        if (!ended.contains(e.reason)) {
+          await _rejoin(_callGen);
+          return;
+        }
+        _callGen++;
         await _cleanup();
         if (_state != CallState.error) _setState(CallState.ended);
       });
@@ -353,6 +509,7 @@ class VoiceCallService extends ChangeNotifier {
   Future<void> refreshRoutes() => _refreshRoutes();
 
   Future<void> hangUp() async {
+    _callGen++;
     await _cleanup();
     _setState(CallState.ended);
   }
@@ -371,6 +528,10 @@ class VoiceCallService extends ChangeNotifier {
   }
 
   Future<void> _cleanup() async {
+    _reconnecting = false;
+    _rejoining = false;
+    _takeOver?.cancel();
+    _takeOver = null;
     await _deviceSub?.cancel();
     _deviceSub = null;
     if (_nativeRoutes) {
@@ -380,6 +541,11 @@ class VoiceCallService extends ChangeNotifier {
         await _routeChannel.invokeMethod('stopCallService');
       } catch (_) {}
     }
+    await _closeRoom();
+  }
+
+  /// [leave] 告诉服务器“我挂断了”，AI 会立即离开；重连前丢弃旧连接时不能发
+  Future<void> _closeRoom({bool leave = true}) async {
     final room = _room;
     _room = null;
     await _listener?.dispose();
@@ -388,8 +554,13 @@ class VoiceCallService extends ChangeNotifier {
       try {
         room.unregisterTextStreamHandler('lk.transcription');
       } catch (_) {}
-      await room.disconnect();
-      await room.dispose();
+      // 断网时等不到服务器确认，不能一直等
+      if (leave) {
+        try {
+          await room.disconnect().timeout(const Duration(seconds: 3));
+        } catch (_) {}
+      }
+      unawaited(room.dispose().then((_) {}, onError: (Object e) => debugPrint('dispose room: $e')));
     }
   }
 

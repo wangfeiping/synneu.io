@@ -14,7 +14,8 @@ final matrixServiceProvider = ChangeNotifierProvider<MatrixService>((ref) {
 
 /// 登录期间保持连接（锁屏保活、换网重连）
 final connectionKeeperProvider =
-    ChangeNotifierProvider<ConnectionKeeper>((ref) => ConnectionKeeper(ref.read(matrixServiceProvider)));
+    ChangeNotifierProvider<ConnectionKeeper>((ref) => ConnectionKeeper(ref.read(matrixServiceProvider),
+        onNetworkChanged: () => ref.read(voiceCallServiceProvider).updateServer()));
 
 /// 语音通话（全局单例：离开通话页面后通话仍可继续）
 final voiceCallServiceProvider = ChangeNotifierProvider<VoiceCallService>((ref) {

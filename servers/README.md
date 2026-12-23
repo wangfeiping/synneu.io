@@ -117,6 +117,9 @@ python scripts/e2e_test.py --user <用户名> --password <密码> --gateway-toke
 - **保持连接**：登录后 App 运行一个前台服务（通知栏“正在保持连接”），锁屏后继续同步；换网络时立即重连。会多用一些电，可在右上角菜单关掉“锁屏后保持连接”。
 - **局域网备用地址**：手机锁屏久了可能丢失 Wi-Fi 的 IPv6（系统漏收路由器通告，`errno 101`）。默认地址连不上时，App 自动改用 `PUBLIC_HOST`，能连上后再切回。
   换用前先让 rtc-auth 用 `.env` 的 `SERVER_IDENTITY_KEY` 证明身份（`/v1/identity`），避免在别处的 Wi-Fi 上把登录凭据发给别人的设备。换这个密钥后要重新打包。
+- **通话不断线**：在家打电话优先走局域网 IPv4，不受手机丢失 IPv6 影响。通话中换网络（如出门从 Wi-Fi 切到流量）时，App 改用能连上的地址重连，3 分钟内恢复都能接着聊。
+  每通电话有唯一的 ID（`call_id`），重连时带同一个 ID，回到同一个 AI，之前的内容它都记得；挂断后重拨是新的 ID、新的通话。
+  AI 的等待时间（`livekit.yaml` 的 `departure_timeout`、duplex-agent 的 `RECONNECT_GRACE`，200 秒）要比 App 的重连时限（3 分钟）长。
 - rtc-auth 返回的 LiveKit 地址跟随 App 访问它时用的主机名（局域网 IP、公网 IPv6、域名都适用）。
 - 公网 IPv4（SoftBank，IPv4 over IPv6）实测外部连接全部被拒，目前只能走 IPv6。
 - 运营商分配的 IPv6 前缀可能会变；变了要改 `SYNNEU_SERVER_HOST` 重新打包，并更新路由器规则。长期方案是域名 + HTTPS。
