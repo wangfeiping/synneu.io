@@ -25,6 +25,13 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 # 构建标识（版本号 + 时间），显示在 App“私有通信网络”页右上角菜单里，用来确认手机上装的是哪个包
 defines=(--dart-define="SYNNEU_BUILD=$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}') $(date '+%m-%d %H:%M')")
 defines+=(--dart-define="SYNNEU_HOMESERVER=http://$url_host:$mx_port" --dart-define="SYNNEU_RTC_AUTH=http://$url_host:$auth_port")
+# 默认地址不是局域网地址时，内置局域网备用地址：家里 Wi-Fi 的 IPv6 失效时自动改用它
+if [[ $url_host != "$PUBLIC_HOST" && -n ${SERVER_IDENTITY_KEY:-} ]]; then
+  echo "局域网备用地址：http://$PUBLIC_HOST:$mx_port"
+  defines+=(--dart-define="SYNNEU_LAN_HOMESERVER=http://$PUBLIC_HOST:$mx_port"
+            --dart-define="SYNNEU_LAN_RTC_AUTH=http://$PUBLIC_HOST:$auth_port"
+            --dart-define="SYNNEU_IDENTITY_KEY=$SERVER_IDENTITY_KEY")
+fi
 if [[ -z ${NO_TEST_ACCOUNT:-} ]]; then
   defines+=(--dart-define="SYNNEU_TEST_USER=$TEST_USER" --dart-define="SYNNEU_TEST_PASSWORD=$TEST_PASSWORD")
 fi

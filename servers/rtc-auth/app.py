@@ -14,13 +14,14 @@
 
 import datetime
 import hashlib
+import hmac
 import json
 import logging
 import os
 from urllib.parse import quote
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from livekit import api
 from typing import Literal
@@ -48,6 +49,8 @@ DEFAULT_AGENT = next(iter(VOICE_AGENTS))
 DUPLEX_AGENT_URL = os.environ.get("DUPLEX_AGENT_URL", "").rstrip("/")
 DUPLEX_JOIN_SECRET = os.environ.get("DUPLEX_JOIN_SECRET") or LK_SECRET
 DUPLEX_MATRIX_USER = os.environ.get("DUPLEX_MATRIX_USER") or VOICE_AGENTS.get(DEFAULT_AGENT, "")
+# App 换用局域网地址前核对服务器身份用的密钥（打包时写进 App）；为空则不提供
+IDENTITY_KEY = os.environ.get("SERVER_IDENTITY_KEY", "")
 TOKEN_TTL = datetime.timedelta(hours=6)
 
 app = FastAPI(title="synneu rtc-auth")
@@ -96,6 +99,14 @@ def _room_name(prefix: str, key: str) -> str:
 @app.get("/health")
 async def health():
     return {"ok": True}
+
+
+@app.get("/v1/identity")
+async def identity(nonce: str = Query(pattern="^[0-9a-f]{32}$")):
+    """证明这里是自己的服务器：App 离开家后，同一个局域网 IP 可能是别人的设备，不能直接把登录凭据发过去。"""
+    if not IDENTITY_KEY:
+        raise HTTPException(404, "SERVER_IDENTITY_KEY 未设置")
+    return {"proof": hmac.new(IDENTITY_KEY.encode(), f"synneu-identity:{nonce}".encode(), hashlib.sha256).hexdigest()}
 
 
 @app.post("/v1/voice/token", response_model=TokenResponse)

@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show SocketException;
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,6 +30,12 @@ class MatrixException implements Exception {
 class MatrixService extends ChangeNotifier {
   static const _prefsKey = 'im_session';
 
+  final LanFallback? _lan;
+  bool _onLan = false; // 正在使用局域网备用地址
+  Future<bool>? _selecting;
+
+  MatrixService({LanFallback? lan}) : _lan = lan;
+
   ImSession? _session;
   ImConnState _state = ImConnState.loggedOut;
   String? _error;
@@ -44,6 +53,21 @@ class MatrixService extends ChangeNotifier {
   int _txn = DateTime.now().millisecondsSinceEpoch;
 
   ImSession? get session => _session;
+
+  /// 地址换成当前可用线路的会话（打电话用）
+  ImSession? get activeSession {
+    final s = _session;
+    if (s == null || !_onLan) return s;
+    return ImSession(
+      homeserver: _lan!.homeserver,
+      rtcAuthUrl: _lan.rtcAuthUrl,
+      userId: s.userId,
+      accessToken: s.accessToken,
+      deviceId: s.deviceId,
+    );
+  }
+
+  String get _base => activeSession!.homeserver;
   ImConnState get state => _state;
   String? get error => _error;
   String get myUserId => _session?.userId ?? '';
@@ -152,9 +176,9 @@ class MatrixService extends ChangeNotifier {
     required String password,
   }) async {
     final hs = _trimUrl(homeserver);
-    final res = await http
+    Future<http.Response> post(String base) => http
         .post(
-          Uri.parse('$hs/_matrix/client/v3/login'),
+          Uri.parse('$base/_matrix/client/v3/login'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({
             'type': 'm.login.password',
@@ -164,6 +188,17 @@ class MatrixService extends ChangeNotifier {
           }),
         )
         .timeout(const Duration(seconds: 15));
+    var onLan = false;
+    http.Response res;
+    try {
+      res = await post(hs);
+    } catch (e) {
+      if (_lan == null || hs != _lan.primaryHomeserver || !await _verifyLan()) {
+        throw MatrixException(0, 'M_CONNECTION', describeError(e));
+      }
+      onLan = true;
+      res = await post(_lan.homeserver);
+    }
     final j = _decode(res);
     _session = ImSession(
       homeserver: hs,
@@ -172,15 +207,17 @@ class MatrixService extends ChangeNotifier {
       accessToken: j['access_token'] as String,
       deviceId: j['device_id'] as String? ?? '',
     );
+    _onLan = onLan;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefsKey, jsonEncode(_session!.toJson()));
     _startSync();
   }
 
   Future<void> logout() async {
-    final s = _session;
+    final s = activeSession;
     _stopSync();
     _session = null;
+    _onLan = false;
     _rooms.clear();
     _direct = {};
     _left.clear();
@@ -202,12 +239,76 @@ class MatrixService extends ChangeNotifier {
   // ── 同步循环 ───────────────────────────────────────────────────
 
   void _startSync() {
+    _state = ImConnState.connecting;
+    notifyListeners();
+    _restartSync();
+  }
+
+  void _restartSync() {
     _stopSync();
     final gen = ++_syncGeneration;
     _syncClient = http.Client();
-    _state = ImConnState.connecting;
-    notifyListeners();
     _syncLoop(gen);
+  }
+
+  /// 网络正在变化：可能已经离开家里的局域网，重新核对之前不再使用局域网地址
+  void networkChanging() => _onLan = false;
+
+  /// 立即重连（网络变化、回到前台时调用），不等退避时间；旧连接可能已经失效，直接丢弃
+  Future<void> reconnect() async {
+    if (_session == null) return;
+    await _selectEndpoint();
+    if (_session != null) _restartSync();
+  }
+
+  // ── 线路选择 ───────────────────────────────────────────────────
+
+  bool get _hasFallback => _lan != null && _session?.homeserver == _lan.primaryHomeserver;
+
+  /// 默认地址能通就用它，否则核对身份后用局域网地址。返回线路是否改变。
+  Future<bool> _selectEndpoint() =>
+      _selecting ??= _doSelectEndpoint().whenComplete(() {
+        _selecting = null;
+      });
+
+  Future<bool> _doSelectEndpoint() async {
+    if (!_hasFallback) return false;
+    final before = _onLan;
+    final lan = _verifyLan(); // 同时检查，少等一会儿
+    _onLan = !await _reachable(_lan!.primaryHomeserver) && await lan;
+    return _onLan != before;
+  }
+
+  Future<bool> _reachable(String base) async {
+    try {
+      await http.get(Uri.parse('$base/health')).timeout(const Duration(seconds: 4));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 用随机数核对局域网地址上确实是自己的服务器（rtc-auth 的 /v1/identity）
+  Future<bool> _verifyLan() async {
+    final rnd = Random.secure();
+    final nonce = [for (var i = 0; i < 16; i++) rnd.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
+    try {
+      final res = await http
+          .get(Uri.parse('${_lan!.rtcAuthUrl}/v1/identity?nonce=$nonce'))
+          .timeout(const Duration(seconds: 4));
+      final proof = Hmac(sha256, utf8.encode(_lan.identityKey)).convert(utf8.encode('synneu-identity:$nonce'));
+      return res.statusCode == 200 && (jsonDecode(res.body) as Map)['proof'] == '$proof';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 给用户看的连接错误（不带冗长的请求地址）
+  static String describeError(Object e) {
+    if (e is TimeoutException) return '服务器没有响应';
+    final s = '$e';
+    if (s.contains('errno = 101')) return '当前网络到不了服务器（手机没有可用的 IPv6）';
+    return s.replaceFirst(RegExp(r',? uri=.*$', dotAll: true), '');
   }
 
   void _stopSync() {
@@ -220,6 +321,11 @@ class MatrixService extends ChangeNotifier {
     var backoff = 1;
     while (gen == _syncGeneration && _session != null) {
       try {
+        // 每一轮都重新核对：手机可能已经换到别的局域网
+        if (_onLan && !await _verifyLan()) {
+          await _selectEndpoint();
+          if (gen != _syncGeneration) return;
+        }
         final params = <String, String>{
           'timeout': _since == null ? '0' : '30000',
           'filter': jsonEncode({
@@ -230,7 +336,7 @@ class MatrixService extends ChangeNotifier {
           }),
           if (_since != null) 'since': _since!,
         };
-        final uri = Uri.parse('${_session!.homeserver}/_matrix/client/v3/sync')
+        final uri = Uri.parse('$_base/_matrix/client/v3/sync')
             .replace(queryParameters: params);
         final res = await _syncClient!
             .get(uri, headers: _authHeaders)
@@ -253,8 +359,10 @@ class MatrixService extends ChangeNotifier {
         backoff = 1;
       } catch (e) {
         if (gen != _syncGeneration) return;
+        if (e is! MatrixException && await _selectEndpoint()) continue; // 换了线路，马上重试
+        if (gen != _syncGeneration) return;
         _state = ImConnState.error;
-        _error = '连接失败：$e';
+        _error = '连接中断，正在自动重连：${describeError(e)}';
         notifyListeners();
         await Future.delayed(Duration(seconds: backoff));
         backoff = (backoff * 2).clamp(1, 30);
@@ -586,7 +694,7 @@ class MatrixService extends ChangeNotifier {
   /// mxc://server/id → 带鉴权的下载地址（Synapse 新版要求 authenticated media）
   String? mediaHttpUrl(String? mxc) {
     if (mxc == null || !mxc.startsWith('mxc://') || _session == null) return null;
-    return '${_session!.homeserver}/_matrix/client/v1/media/download/${mxc.substring(6)}';
+    return '$_base/_matrix/client/v1/media/download/${mxc.substring(6)}';
   }
 
   Map<String, String> get mediaHeaders => {'Authorization': 'Bearer ${_session?.accessToken ?? ''}'};
@@ -602,16 +710,32 @@ class MatrixService extends ChangeNotifier {
       };
 
   Uri _uri(String path, [Map<String, String>? q]) =>
-      Uri.parse('${_session!.homeserver}$path').replace(queryParameters: q);
+      Uri.parse('$_base$path').replace(queryParameters: q);
 
-  Future<Map<String, dynamic>> _get(String path, [Map<String, String>? q]) async =>
-      _decode(await http.get(_uri(path, q), headers: _authHeaders).timeout(const Duration(seconds: 20)));
+  Future<Map<String, dynamic>> _get(String path, [Map<String, String>? q]) =>
+      _request(() => http.get(_uri(path, q), headers: _authHeaders));
 
-  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body) async => _decode(
-      await http.post(_uri(path), headers: _authHeaders, body: jsonEncode(body)).timeout(const Duration(seconds: 20)));
+  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body) =>
+      _request(() => http.post(_uri(path), headers: _authHeaders, body: jsonEncode(body)), repeatable: false);
 
-  Future<Map<String, dynamic>> _put(String path, Map<String, dynamic> body) async => _decode(
-      await http.put(_uri(path), headers: _authHeaders, body: jsonEncode(body)).timeout(const Duration(seconds: 20)));
+  Future<Map<String, dynamic>> _put(String path, Map<String, dynamic> body) =>
+      _request(() => http.put(_uri(path), headers: _authHeaders, body: jsonEncode(body)));
+
+  /// 连接失败时换线路重试一次。[repeatable]=false 的请求只在确定没有发出去时重试，避免重复执行（如重复建房）
+  Future<Map<String, dynamic>> _request(Future<http.Response> Function() send, {bool repeatable = true}) async {
+    const limit = Duration(seconds: 20);
+    try {
+      return _decode(await send().timeout(limit));
+    } on MatrixException {
+      rethrow;
+    } catch (e) {
+      final neverSent = e is SocketException && const {101, 111, 113}.contains(e.osError?.errorCode);
+      if ((repeatable || neverSent) && await _selectEndpoint() && _session != null) {
+        return _decode(await send().timeout(limit));
+      }
+      throw MatrixException(0, 'M_CONNECTION', describeError(e));
+    }
+  }
 
   static Map<String, dynamic> _decode(http.Response res) {
     Map<String, dynamic> j;

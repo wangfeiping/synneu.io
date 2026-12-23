@@ -44,6 +44,7 @@ dependencies:
 
   # HTTP（未来 ZeroClaw AI 接口）
   http: ^1.2.2
+  crypto: ^3.0.3
 
   # WebSocket（OpenClaw Gateway 协议通信）
   web_socket_channel: ^3.0.1

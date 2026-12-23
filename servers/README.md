@@ -114,6 +114,9 @@ python scripts/e2e_test.py --user <用户名> --password <密码> --gateway-toke
 - 路由器（SoftBank）的 IPv6 过滤：方向 WAN→LAN、动作许可、目的地址填本机 IPv6，TCP 和 UDP 各一条 50000–50100。
 - App 默认服务器在打包时决定：环境变量 `SYNNEU_SERVER_HOST`（IPv4 / IPv6 / 域名，本机已写进 `~/.profile`，值为公网 IPv6），
   未设置时用 `.env` 的 `PUBLIC_HOST`。`./scripts/build-apk.sh` 会给 IPv6 加方括号，生成 `http://[IPv6]:50000` 和 `:50001`。
+- **保持连接**：登录后 App 运行一个前台服务（通知栏“正在保持连接”），锁屏后继续同步；换网络时立即重连。会多用一些电，可在右上角菜单关掉“锁屏后保持连接”。
+- **局域网备用地址**：手机锁屏久了可能丢失 Wi-Fi 的 IPv6（系统漏收路由器通告，`errno 101`）。默认地址连不上时，App 自动改用 `PUBLIC_HOST`，能连上后再切回。
+  换用前先让 rtc-auth 用 `.env` 的 `SERVER_IDENTITY_KEY` 证明身份（`/v1/identity`），避免在别处的 Wi-Fi 上把登录凭据发给别人的设备。换这个密钥后要重新打包。
 - rtc-auth 返回的 LiveKit 地址跟随 App 访问它时用的主机名（局域网 IP、公网 IPv6、域名都适用）。
 - 公网 IPv4（SoftBank，IPv4 over IPv6）实测外部连接全部被拒，目前只能走 IPv6。
 - 运营商分配的 IPv6 前缀可能会变；变了要改 `SYNNEU_SERVER_HOST` 重新打包，并更新路由器规则。长期方案是域名 + HTTPS。
@@ -172,7 +175,7 @@ python scripts/e2e_duplex_test.py --user test --password <密码> --gateway-toke
   - Element Web 的加密模块需要安全上下文，只能在 `http://localhost:50005` 使用（本机或 `ssh -L 50005:localhost:50005`）。
 - **不开端到端加密（E2EE）**：新房间默认不加密，bot 和 App 都不处理 Olm/Megolm。服务器在自己手里，链路靠局域网或 VPN 保护。
 - **只能局域网访问**：外网访问要等组网（Headscale/Tailscale）或 HTTPS 配好。
-- **没有推送通知**：App 在前台时同步消息。
+- **没有推送通知**：App 运行时（包括锁屏后）同步消息，但新消息不弹通知。
 - 真全双工模式同一时间只能一路通话，不能调用工具；还没在真机上测过（回声消除由手机 WebRTC 负责，外放时可能被自己的声音打断）。
 - 语音 AI 目前只在通话发起时派发。多人通话时 AI 会回应所有人，还没做按发言人区分。
 

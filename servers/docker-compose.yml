@@ -77,6 +77,7 @@ services:
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
       LIVEKIT_PUBLIC_URL: ws://${PUBLIC_HOST}:50002
       LIVEKIT_PORT: "50002"
+      SERVER_IDENTITY_KEY: ${SERVER_IDENTITY_KEY:-}
       # 语音 AI 列表：agent_name=Matrix 账号。房间里有哪个 AI 账号就派发哪个，都没有时用第一个
       VOICE_AGENTS: "voice-ai=@${VOICE_BOT_USER}:${SERVER_NAME},mac-ai=@${MAC_BOT_USER}:${SERVER_NAME},ubuntu-ai=@${UBUNTU_BOT_USER}:${SERVER_NAME}"
       # 真全双工（profile duplex）：duplex-agent 跑在宿主机网络上

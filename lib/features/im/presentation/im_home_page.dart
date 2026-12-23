@@ -16,6 +16,7 @@ class ImHomePage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final mx = ref.watch(matrixServiceProvider);
+    ref.watch(connectionKeeperProvider); // 登录后开始保活
     if (mx.session == null) return const _LoginView();
     return _RoomListView(mx: mx);
   }
@@ -147,6 +148,11 @@ class _RoomListView extends ConsumerWidget {
           PopupMenuButton<String>(
             onSelected: (v) async {
               if (v == 'logout') await mx.logout();
+              if (v == 'keepAlive') {
+                final keeper = ref.read(connectionKeeperProvider);
+                await keeper.setEnabled(!keeper.enabled);
+              }
+              if (v == 'background' && context.mounted) await ensureBackgroundAllowed(context, force: true);
             },
             itemBuilder: (_) => [
               PopupMenuItem(enabled: false, child: Text(mx.myUserId)),
@@ -155,6 +161,12 @@ class _RoomListView extends ConsumerWidget {
                 child: Text('版本 ${String.fromEnvironment('SYNNEU_BUILD', defaultValue: 'dev')}',
                     style: TextStyle(fontSize: 12)),
               ),
+              CheckedPopupMenuItem(
+                value: 'keepAlive',
+                checked: ref.read(connectionKeeperProvider).enabled,
+                child: const Text('锁屏后保持连接'),
+              ),
+              const PopupMenuItem(value: 'background', child: Text('后台运行设置')),
               const PopupMenuItem(value: 'logout', child: Text('退出登录')),
             ],
           ),
@@ -203,7 +215,7 @@ class _RoomListView extends ConsumerWidget {
       if (mode == null || !context.mounted) return;
       await ensureBackgroundAllowed(context);
       final roomId = await mx.openDirectChat(mx.normalizeUserId('voice'));
-      ref.read(voiceCallServiceProvider).start(mx.session!, roomId: roomId, mode: mode);
+      ref.read(voiceCallServiceProvider).start(mx.activeSession!, roomId: roomId, mode: mode);
       if (context.mounted) context.push('/im/call');
     } catch (e) {
       if (context.mounted) {

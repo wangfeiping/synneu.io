@@ -39,6 +39,24 @@ class ImSession {
       );
 }
 
+/// 服务器的局域网备用地址：默认地址（公网 IPv6）连不上时使用。
+class LanFallback {
+  /// 只有登录的是这个地址时才启用
+  final String primaryHomeserver;
+  final String homeserver;
+  final String rtcAuthUrl;
+
+  /// 核对服务器身份的密钥：别处的局域网里同一个 IP 可能是别人的设备，核对通过才发送登录凭据
+  final String identityKey;
+
+  const LanFallback({
+    required this.primaryHomeserver,
+    required this.homeserver,
+    required this.rtcAuthUrl,
+    required this.identityKey,
+  });
+}
+
 /// 一条消息（已经合并了编辑：显示的是最新内容）。
 class ImMessage {
   final String eventId;

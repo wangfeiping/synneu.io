@@ -55,12 +55,12 @@ Future<void> ensureBackgroundAllowed(BuildContext context, {bool force = false})
         builder: (ctx, setState) {
           final ok = st['ignoringBatteryOptimizations'] == true;
           return AlertDialog(
-            title: const Text('锁屏后保持通话'),
+            title: const Text('锁屏后保持连接'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('手机的省电策略可能在锁屏后暂停 App，导致通话中断。建议完成下面的设置（只需一次）：'),
+                const Text('手机的省电策略可能在锁屏后暂停 App，导致断线、通话中断。建议完成下面的设置（只需一次）：'),
                 const SizedBox(height: 12),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
