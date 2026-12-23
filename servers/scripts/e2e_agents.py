@@ -13,6 +13,8 @@ from urllib.parse import quote
 
 import httpx
 
+from e2e_rooms import temp_rooms
+
 ap = argparse.ArgumentParser()
 ap.add_argument("agent")
 ap.add_argument("--user", required=True)
@@ -32,7 +34,7 @@ def ok(m):
 
 
 async def main():
-    async with httpx.AsyncClient(timeout=30) as mx, httpx.AsyncClient(timeout=120, headers={"Authorization": f"Bearer {args.token}"}) as gw:
+    async with httpx.AsyncClient(timeout=30) as mx, httpx.AsyncClient(timeout=120, headers={"Authorization": f"Bearer {args.token}"}) as gw, temp_rooms(mx):
         r = await mx.post(f"{HS}/login", json={"type": "m.login.password", "identifier": {"type": "m.id.user", "user": args.user},
                                                "password": args.password})
         mx.headers["Authorization"] = f"Bearer {r.json()['access_token']}"

@@ -18,6 +18,8 @@ import httpx
 import numpy as np
 from livekit import rtc
 
+from e2e_rooms import temp_rooms
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--user", required=True)
 ap.add_argument("--password", required=True)
@@ -47,7 +49,7 @@ def wav_bytes(pcm: np.ndarray, rate: int) -> bytes:
 
 
 async def main():
-    async with httpx.AsyncClient(timeout=60) as c:
+    async with httpx.AsyncClient(timeout=60) as c, temp_rooms(c):
         r = await c.post(f"{HS}/_matrix/client/v3/login", json={
             "type": "m.login.password", "identifier": {"type": "m.id.user", "user": args.user},
             "password": args.password})

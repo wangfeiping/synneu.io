@@ -20,6 +20,8 @@ import httpx
 import numpy as np
 from livekit import rtc
 
+from e2e_rooms import temp_rooms
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--user", required=True)
 ap.add_argument("--password", required=True)
@@ -193,7 +195,7 @@ async def voice_test(c, h, room_id):
 
 
 async def main():
-    async with httpx.AsyncClient(timeout=60) as c:
+    async with httpx.AsyncClient(timeout=60) as c, temp_rooms(c):
         token = await login(c)
         h = {"Authorization": f"Bearer {token}"}
         ok(f"登录 @{args.user}:{args.server_name}")

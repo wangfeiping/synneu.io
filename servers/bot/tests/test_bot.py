@@ -203,3 +203,27 @@ def test_messages_queue_while_busy(monkeypatch):
         await first
         assert r.last == "二" and not op.busy
     asyncio.run(run())
+
+
+def test_user_deletes_chat(monkeypatch, tmp_path):
+    """用户删除会话：bot 退出空房间，通知退回到上一个还在用的私聊；还有真人时不退出。"""
+    from agents import notify
+    monkeypatch.setattr(notify, "_FILE", tmp_path / "room")
+    monkeypatch.setattr(notify, "STATE_DIR", tmp_path)
+    monkeypatch.delenv("CLAUDE_NOTIFY_ROOM", raising=False)
+    left = []
+
+    async def leave(room_id):
+        left.append(room_id)
+    monkeypatch.setattr(bot.mx, "leave", leave)
+    for room in ("!old", "!new", "!old", "!new"):
+        notify.set_notify_room(room)
+    assert notify.notify_room() == "!new"
+
+    monkeypatch.setitem(bot.room_members, "!new", {ME, "@voice:x"})
+    monkeypatch.setitem(bot.room_members, "!g", {ME, "@me:x"})
+    assert bot.nobody_left("!new") and not bot.nobody_left("!g") and not bot.nobody_left("!unknown")
+    asyncio.run(bot.close_room("!new", op))
+    assert left == ["!new"] and notify.notify_room() == "!old"
+    notify.forget_notify_room("!old")
+    assert notify.notify_room() is None

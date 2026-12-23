@@ -82,6 +82,16 @@ class ImRoom {
   final List<ImMessage> messages = [];
   bool invited;
 
+  /// 已退出的成员：对方删除会话后，仍能认出这是和谁的会话
+  final Map<String, String> leftMembers = {};
+
+  /// 房间创建时间（毫秒）；本地刚建、尚未同步到时为 null
+  int? createdAt;
+
+  /// 对方邀请我时标明是私聊（m.room.member 的 is_direct），以及邀请人
+  bool invitedAsDirect = false;
+  String? inviter;
+
   /// 向前翻页的分页令牌（/messages 的 from 参数）
   String? prevBatch;
   bool historyLoaded = false;
@@ -103,5 +113,19 @@ class ImRoom {
     return roomId;
   }
 
-  bool get isGroup => members.length > 2;
+  /// 两个人的会话：返回对方的用户 ID；群组返回 null。
+  ///
+  /// 按成员判断，不依赖 m.direct（其他客户端或对方建的房间不会记在里面）。
+  /// [voiceUserId]：打电话时自动加入的语音助手，不算第三个人。
+  String? directPeer(String myUserId, String voiceUserId) {
+    final active = {...members.keys, ...invitedMembers.keys}..remove(myUserId);
+    if (name != null && name!.isNotEmpty) {
+      // 起过名字的群组：只剩两个人时仍然是群组；从来只有两个人的才算
+      final ever = {...active, ...leftMembers.keys}..remove(myUserId);
+      return ever.length == 1 ? ever.first : null;
+    }
+    final others = active.isNotEmpty ? active : ({...leftMembers.keys}..remove(myUserId));
+    if (others.length > 1) others.remove(voiceUserId);
+    return others.length == 1 ? others.first : null;
+  }
 }

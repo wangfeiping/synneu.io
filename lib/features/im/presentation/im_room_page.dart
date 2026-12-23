@@ -5,7 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import '../data/matrix_service.dart';
 import '../domain/im_models.dart';
+import 'delete_conversation.dart';
 import 'im_provider.dart';
 import 'voice_call_page.dart';
 
@@ -72,7 +74,7 @@ class _ImRoomPageState extends ConsumerState<ImRoomPage> {
       if (mode == null || !mounted) return;
       await ensureBackgroundAllowed(context);
       if (!mounted) return;
-      call.start(mx.session!, roomId: widget.roomId, mode: mode);
+      call.start(mx.session!, roomId: mx.primaryRoom(widget.roomId)?.roomId ?? widget.roomId, mode: mode);
     }
     if (mounted) context.push('/im/call');
   }
@@ -97,7 +99,7 @@ class _ImRoomPageState extends ConsumerState<ImRoomPage> {
     );
     if (user == null || user.isEmpty) return;
     try {
-      await mx.invite(widget.roomId, mx.normalizeUserId(user));
+      await mx.invite(mx.primaryRoom(widget.roomId)?.roomId ?? widget.roomId, mx.normalizeUserId(user));
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已邀请')));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('邀请失败：$e')));
@@ -107,18 +109,22 @@ class _ImRoomPageState extends ConsumerState<ImRoomPage> {
   @override
   Widget build(BuildContext context) {
     final mx = ref.watch(matrixServiceProvider);
-    final room = mx.room(widget.roomId);
+    final room = mx.primaryRoom(widget.roomId);
     if (room == null) {
+      if (mx.state == ImConnState.online) {
+        return Scaffold(appBar: AppBar(), body: const Center(child: Text('会话已删除')));
+      }
       return Scaffold(appBar: AppBar(), body: const Center(child: CircularProgressIndicator()));
     }
-    final msgs = room.messages.reversed.toList();
+    final msgs = mx.messagesOf(widget.roomId).reversed.toList();
+    final isGroup = mx.peerOf(room) == null;
     final aiTyping = msgs.isNotEmpty && msgs.first.isStreaming;
 
     return Scaffold(
       appBar: AppBar(
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(room.displayName(mx.myUserId), maxLines: 1, overflow: TextOverflow.ellipsis),
-          Text('${room.members.length} 位成员', style: Theme.of(context).textTheme.bodySmall),
+          Text(mx.titleOf(room), maxLines: 1, overflow: TextOverflow.ellipsis),
+          if (isGroup) Text('${room.members.length} 位成员', style: Theme.of(context).textTheme.bodySmall),
         ]),
         actions: [
           IconButton(icon: const Icon(Icons.call_outlined), tooltip: '语音通话（语音助手会加入）', onPressed: _call),
@@ -126,15 +132,15 @@ class _ImRoomPageState extends ConsumerState<ImRoomPage> {
             onSelected: (v) async {
               if (v == 'invite') await _inviteMember();
               if (v == 'members') _showMembers(room);
-              if (v == 'leave') {
-                await mx.leave(widget.roomId);
-                if (context.mounted) context.pop();
+              if (v == 'delete' && context.mounted) {
+                final deleted = await confirmDeleteConversation(context, ref, room);
+                if (deleted && context.mounted) context.pop();
               }
             },
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'invite', child: Text('邀请成员')),
               PopupMenuItem(value: 'members', child: Text('成员列表')),
-              PopupMenuItem(value: 'leave', child: Text('退出会话')),
+              PopupMenuItem(value: 'delete', child: Text('删除会话')),
             ],
           ),
         ],
@@ -150,11 +156,11 @@ class _ImRoomPageState extends ConsumerState<ImRoomPage> {
               itemBuilder: (_, i) {
                 final m = msgs[i];
                 final prev = i + 1 < msgs.length ? msgs[i + 1] : null;
-                final showSender = room.isGroup && m.sender != mx.myUserId && prev?.sender != m.sender;
+                final showSender = isGroup && m.sender != mx.myUserId && prev?.sender != m.sender;
                 return _MessageBubble(
                   msg: m,
                   mine: m.sender == mx.myUserId,
-                  senderName: showSender ? mx.displayNameOf(widget.roomId, m.sender) : null,
+                  senderName: showSender ? mx.displayNameOf(room.roomId, m.sender) : null,
                   imageUrl: m.isImage ? mx.mediaHttpUrl(m.mediaUrl) : null,
                   imageHeaders: mx.mediaHeaders,
                 );
@@ -166,7 +172,7 @@ class _ImRoomPageState extends ConsumerState<ImRoomPage> {
               padding: EdgeInsets.only(left: 16, bottom: 4),
               child: Align(alignment: Alignment.centerLeft, child: Text('AI 正在输入…', style: TextStyle(fontSize: 12))),
             ),
-          _Composer(controller: _input, onSend: _send, hint: room.isGroup ? '发消息（@qwen 让 AI 回复）' : '发消息'),
+          _Composer(controller: _input, onSend: _send, hint: isGroup ? '发消息（@qwen 让 AI 回复）' : '发消息'),
         ],
       ),
     );

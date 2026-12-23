@@ -89,3 +89,6 @@ class Matrix:
 
     async def join(self, room_id: str) -> None:
         await self.post(f"/_matrix/client/v3/join/{quote(room_id)}", {})
+
+    async def leave(self, room_id: str) -> None:
+        await self.post(f"/_matrix/client/v3/rooms/{quote(room_id)}/leave", {})

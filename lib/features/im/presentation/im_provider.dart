@@ -7,14 +7,12 @@ import '../data/voice_call_service.dart';
 final matrixServiceProvider = ChangeNotifierProvider<MatrixService>((ref) {
   final svc = MatrixService();
   svc.restore();
-  ref.onDispose(svc.dispose);
   return svc;
 });
 
 /// 语音通话（全局单例：离开通话页面后通话仍可继续）
 final voiceCallServiceProvider = ChangeNotifierProvider<VoiceCallService>((ref) {
   final svc = VoiceCallService();
-  ref.onDispose(svc.dispose);
   return svc;
 });
 

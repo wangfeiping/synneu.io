@@ -33,6 +33,11 @@ class MatrixService extends ChangeNotifier {
   final Map<String, ImRoom> _rooms = {};
   // m.direct 账户数据：对方用户 ID → 私聊房间 ID 列表（Matrix 标准，Element 等客户端通用）
   Map<String, List<String>> _direct = {};
+  // 已退出的房间：退出前发出的 /sync 可能晚到，忽略其中的旧数据，避免会话重新出现
+  final Set<String> _left = {};
+  // 正在打开的私聊：连点两次也只建一个房间
+  final Map<String, Future<String>> _opening = {};
+  final Set<String> _autoJoining = {};
   String? _since;
   http.Client? _syncClient;
   int _syncGeneration = 0;
@@ -43,16 +48,86 @@ class MatrixService extends ChangeNotifier {
   String? get error => _error;
   String get myUserId => _session?.userId ?? '';
 
-  /// 已加入的房间，按最近活跃排序
+  /// 会话列表，按最近活跃排序。和同一个人的多个房间合并成一个会话，只列出主房间。
   List<ImRoom> get rooms {
-    final list = _rooms.values.where((r) => !r.invited).toList()
-      ..sort((a, b) => b.lastActive.compareTo(a.lastActive));
-    return list;
+    final byPeer = <String, List<ImRoom>>{};
+    final result = <(ImRoom, DateTime)>[];
+    for (final r in _rooms.values.where((r) => !r.invited)) {
+      final peer = peerOf(r);
+      if (peer == null) {
+        result.add((r, r.lastActive));
+      } else {
+        byPeer.putIfAbsent(peer, () => []).add(r);
+      }
+    }
+    byPeer.forEach((peer, list) {
+      final last = list.map((r) => r.lastActive).reduce((a, b) => a.isAfter(b) ? a : b);
+      result.add((_primary(peer, list), last));
+    });
+    result.sort((a, b) => b.$2.compareTo(a.$2));
+    return [for (final (r, _) in result) r];
   }
 
-  List<ImRoom> get invites => _rooms.values.where((r) => r.invited).toList();
+  List<ImRoom> get invites =>
+      _rooms.values.where((r) => r.invited && !_autoJoining.contains(r.roomId)).toList();
 
   ImRoom? room(String roomId) => _rooms[roomId];
+
+  /// 两个人的会话返回对方的用户 ID，群组返回 null
+  String? peerOf(ImRoom r) => r.directPeer(myUserId, normalizeUserId('voice'));
+
+  /// 会话标题：两个人的会话显示对方名字，群组显示群名
+  String titleOf(ImRoom r) {
+    final peer = peerOf(r);
+    if (peer == null) return r.displayName(myUserId);
+    return r.members[peer] ?? r.invitedMembers[peer] ?? r.leftMembers[peer] ?? _localpart(peer);
+  }
+
+  /// 一个会话包含的全部房间，主房间在最前
+  List<ImRoom> conversationRooms(String roomId) {
+    final r = _rooms[roomId];
+    if (r == null) return const [];
+    final peer = r.invited ? null : peerOf(r);
+    if (peer == null) return [r];
+    return _roomsWith(peer);
+  }
+
+  /// 会话的主房间：发消息、打电话都用它
+  ImRoom? primaryRoom(String roomId) => conversationRooms(roomId).firstOrNull;
+
+  /// 会话的全部消息（合并各房间，按时间排序；发送中的排在最后）
+  List<ImMessage> messagesOf(String roomId) {
+    final list = conversationRooms(roomId);
+    if (list.length <= 1) return list.firstOrNull?.messages ?? const [];
+    final all = [for (final r in list) ...r.messages];
+    // List.sort 不稳定：时间相同时按原顺序
+    final order = {for (final (i, m) in all.indexed) m: i};
+    all.sort((a, b) {
+      if (a.pending != b.pending) return a.pending ? 1 : -1;
+      final c = a.time.compareTo(b.time);
+      return c != 0 ? c : order[a]!.compareTo(order[b]!);
+    });
+    return all;
+  }
+
+  List<ImRoom> _roomsWith(String peer) => _rooms.values.where((r) => !r.invited && peerOf(r) == peer).toList()
+    ..sort((a, b) => _comparePrimary(peer, a, b));
+
+  ImRoom _primary(String peer, List<ImRoom> list) =>
+      list.reduce((a, b) => _comparePrimary(peer, a, b) <= 0 ? a : b);
+
+  /// 主房间：对方还在的优先，其次是最早建的。双方的 App 按同一规则会选中同一个房间。
+  static int _comparePrimary(String peer, ImRoom a, ImRoom b) {
+    int rank(ImRoom r) => r.members.containsKey(peer) ? 0 : (r.invitedMembers.containsKey(peer) ? 1 : 2);
+    var c = rank(a).compareTo(rank(b));
+    if (c != 0) return c;
+    if (a.createdAt != b.createdAt) {
+      if (a.createdAt == null) return 1;
+      if (b.createdAt == null) return -1;
+      c = a.createdAt!.compareTo(b.createdAt!);
+    }
+    return c != 0 ? c : a.roomId.compareTo(b.roomId);
+  }
 
   // ── 会话 ───────────────────────────────────────────────────────
 
@@ -108,6 +183,9 @@ class MatrixService extends ChangeNotifier {
     _session = null;
     _rooms.clear();
     _direct = {};
+    _left.clear();
+    _opening.clear();
+    _autoJoining.clear();
     _since = null;
     _state = ImConnState.loggedOut;
     final prefs = await SharedPreferences.getInstance();
@@ -170,6 +248,7 @@ class MatrixService extends ChangeNotifier {
           _state = ImConnState.online;
           _error = null;
         }
+        _joinKnownPeers();
         notifyListeners();
         backoff = 1;
       } catch (e) {
@@ -195,6 +274,7 @@ class MatrixService extends ChangeNotifier {
     (rooms['invite'] as Map<String, dynamic>? ?? {}).forEach((roomId, data) {
       final r = _rooms.putIfAbsent(roomId, () => ImRoom(roomId, invited: true));
       r.invited = true;
+      _left.remove(roomId);
       final events = (data['invite_state']?['events'] as List?) ?? [];
       for (final e in events) {
         _applyState(r, e as Map<String, dynamic>);
@@ -202,6 +282,7 @@ class MatrixService extends ChangeNotifier {
     });
 
     (rooms['join'] as Map<String, dynamic>? ?? {}).forEach((roomId, data) {
+      if (_left.contains(roomId)) return;
       final r = _rooms.putIfAbsent(roomId, () => ImRoom(roomId));
       r.invited = false;
       for (final e in (data['state']?['events'] as List?) ?? []) {
@@ -220,23 +301,33 @@ class MatrixService extends ChangeNotifier {
 
     (rooms['leave'] as Map<String, dynamic>? ?? {}).forEach((roomId, _) {
       _rooms.remove(roomId);
+      _left.remove(roomId);
     });
   }
 
   void _applyState(ImRoom r, Map<String, dynamic> e) {
     final content = e['content'] as Map<String, dynamic>? ?? {};
     switch (e['type']) {
+      case 'm.room.create':
+        r.createdAt = e['origin_server_ts'] as int?;
       case 'm.room.name':
         r.name = content['name'] as String?;
       case 'm.room.member':
         final uid = e['state_key'] as String;
-        final name = (content['displayname'] as String?) ?? _localpart(uid);
-        r.members.remove(uid);
+        final old = r.members.remove(uid) ?? r.invitedMembers.remove(uid) ?? r.leftMembers.remove(uid);
         r.invitedMembers.remove(uid);
+        r.leftMembers.remove(uid);
+        final name = (content['displayname'] as String?) ?? old ?? _localpart(uid);
         if (content['membership'] == 'join') {
           r.members[uid] = name;
         } else if (content['membership'] == 'invite') {
           r.invitedMembers[uid] = name;
+          if (uid == myUserId) {
+            r.inviter = e['sender'] as String?;
+            r.invitedAsDirect = content['is_direct'] == true;
+          }
+        } else {
+          r.leftMembers[uid] = name;
         }
     }
   }
@@ -289,10 +380,13 @@ class MatrixService extends ChangeNotifier {
 
   // ── 操作 ───────────────────────────────────────────────────────
 
-  /// 加载更早的历史消息
-  Future<void> loadHistory(String roomId) async {
-    final r = _rooms[roomId];
-    if (r == null || r.historyLoaded || r.prevBatch == null) return;
+  /// 加载更早的历史消息（会话包含多个房间时一起加载）
+  Future<void> loadHistory(String roomId) =>
+      Future.wait([for (final r in conversationRooms(roomId)) _loadRoomHistory(r)]);
+
+  Future<void> _loadRoomHistory(ImRoom r) async {
+    final roomId = r.roomId;
+    if (r.historyLoaded || r.prevBatch == null) return;
     final j = await _get('/_matrix/client/v3/rooms/${_enc(roomId)}/messages',
         {'dir': 'b', 'limit': '40', 'from': r.prevBatch!});
     final chunk = (j['chunk'] as List?) ?? [];
@@ -316,7 +410,7 @@ class MatrixService extends ChangeNotifier {
   }
 
   Future<void> sendText(String roomId, String text) async {
-    final r = _rooms[roomId];
+    final r = primaryRoom(roomId);
     if (r == null || text.trim().isEmpty) return;
     final txnId = 'syn${_txn++}';
     final local = ImMessage(
@@ -330,6 +424,9 @@ class MatrixService extends ChangeNotifier {
     r.messages.add(local);
     notifyListeners();
     try {
+      // 对方删除过会话：重新邀请，消息才能送到
+      final peer = peerOf(r);
+      if (peer != null && r.leftMembers.containsKey(peer)) await invite(r.roomId, peer);
       final content = <String, dynamic>{'msgtype': 'm.text', 'body': text};
       // 群聊中提到了某个成员：带上 m.mentions，方便 AI 判断是否需要回复
       final mentioned = r.members.entries
@@ -338,7 +435,7 @@ class MatrixService extends ChangeNotifier {
           .map((m) => m.key)
           .toList();
       if (mentioned.isNotEmpty) content['m.mentions'] = {'user_ids': mentioned};
-      await _put('/_matrix/client/v3/rooms/${_enc(roomId)}/send/m.room.message/$txnId', content);
+      await _put('/_matrix/client/v3/rooms/${_enc(r.roomId)}/send/m.room.message/$txnId', content);
     } catch (e) {
       r.messages.remove(local);
       notifyListeners();
@@ -346,11 +443,32 @@ class MatrixService extends ChangeNotifier {
     }
   }
 
-  /// 与某个用户（人或 AI）的私聊：已有则复用，没有则新建
-  Future<String> openDirectChat(String userId) async {
-    for (final roomId in _direct[userId] ?? const <String>[]) {
-      final r = _rooms[roomId];
-      if (r != null && !r.invited) return roomId;
+  /// 与某个用户（人或 AI）的私聊：两个人之间始终只有一个会话，已有则复用，没有才新建
+  Future<String> openDirectChat(String userId) {
+    if (userId == myUserId) throw MatrixException(400, 'M_INVALID_PARAM', '不能和自己聊天');
+    return _opening[userId] ??= _openDirectChat(userId).whenComplete(() {
+      _opening.remove(userId); // 不能写成 =>：返回的正是这个 Future，会等待自己而卡死
+    });
+  }
+
+  Future<String> _openDirectChat(String userId) async {
+    await _waitFirstSync();
+    final existing = _roomsWith(userId).firstOrNull;
+    if (existing != null) {
+      if (!existing.leftMembers.containsKey(userId)) return existing.roomId;
+      try {
+        await invite(existing.roomId, userId); // 对方删除过会话：请回原来的房间
+        return existing.roomId;
+      } on MatrixException catch (_) {
+        // 没有权限再邀请：新建一个，仍合并显示在同一个会话里
+      }
+    }
+    // 对方已经发来私聊邀请：直接加入
+    for (final r in _rooms.values.toList()) {
+      if (r.invited && r.invitedAsDirect && r.inviter == userId) {
+        await join(r.roomId);
+        return r.roomId;
+      }
     }
     final j = await _post('/_matrix/client/v3/createRoom', {
       'is_direct': true,
@@ -359,24 +477,54 @@ class MatrixService extends ChangeNotifier {
     });
     final roomId = j['room_id'] as String;
     final r = _rooms.putIfAbsent(roomId, () => ImRoom(roomId));
-    r.members[myUserId] = _localpart(myUserId);
-    r.invitedMembers[userId] = _localpart(userId);
+    if (!r.members.containsKey(userId)) r.invitedMembers.putIfAbsent(userId, () => _localpart(userId));
+    r.members.putIfAbsent(myUserId, () => _localpart(myUserId));
     _direct = {
       ..._direct,
       userId: [roomId, ...?_direct[userId]],
     };
     notifyListeners();
-    try {
-      await _put('/_matrix/client/v3/user/${_enc(myUserId)}/account_data/m.direct', _direct);
-    } catch (_) {}
+    await _saveDirect();
     return roomId;
   }
 
-  /// 新建群组（多人多 AI）
+  /// 还没同步过房间列表时不知道有没有旧会话，必须先等同步完成，否则会重复建房
+  Future<void> _waitFirstSync() async {
+    final end = DateTime.now().add(const Duration(seconds: 15));
+    while (_since == null) {
+      if (_session == null || DateTime.now().isAfter(end)) {
+        throw MatrixException(0, 'M_NOT_READY', '还没有连接上服务器，请稍后再试');
+      }
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
+  /// 已有会话的人又发来私聊邀请（例如对方删除后重新发起）：自动加入，并入原来的会话
+  void _joinKnownPeers() {
+    for (final r in _rooms.values.toList()) {
+      final from = r.inviter;
+      if (!r.invited || !r.invitedAsDirect || from == null) continue;
+      if (_roomsWith(from).isEmpty || !_autoJoining.add(r.roomId)) continue;
+      join(r.roomId).catchError((_) {}).whenComplete(() {
+        _autoJoining.remove(r.roomId); // 失败时仍显示为普通邀请
+        notifyListeners();
+      });
+    }
+  }
+
+  Future<void> _saveDirect() async {
+    try {
+      await _put('/_matrix/client/v3/user/${_enc(myUserId)}/account_data/m.direct', _direct);
+    } catch (_) {}
+  }
+
+  /// 新建群组（多人多 AI）。只邀请一个人时就是两个人的会话，直接打开已有的。
   Future<String> createGroup(String name, List<String> invitees) async {
+    final others = {...invitees}..remove(myUserId);
+    if (others.length == 1) return openDirectChat(others.first);
     final j = await _post('/_matrix/client/v3/createRoom', {
       'name': name,
-      'invite': invitees,
+      'invite': others.toList(),
       'preset': 'private_chat',
     });
     final roomId = j['room_id'] as String;
@@ -390,19 +538,46 @@ class MatrixService extends ChangeNotifier {
 
   Future<void> join(String roomId) async {
     await _post('/_matrix/client/v3/join/${_enc(roomId)}', {});
+    _left.remove(roomId);
     _rooms[roomId]?.invited = false;
     notifyListeners();
   }
 
+  /// 退出房间（也用于拒绝邀请），并让服务器不再向本账号提供它的记录
   Future<void> leave(String roomId) async {
-    await _post('/_matrix/client/v3/rooms/${_enc(roomId)}/leave', {});
+    try {
+      await _post('/_matrix/client/v3/rooms/${_enc(roomId)}/leave', {});
+    } on MatrixException catch (e) {
+      if (e.status != 403 && e.status != 404) rethrow; // 403/404：已经不在房间里
+    }
+    _left.add(roomId);
     _rooms.remove(roomId);
     notifyListeners();
+    try {
+      await _post('/_matrix/client/v3/rooms/${_enc(roomId)}/forget', {});
+    } catch (_) {} // 已经退出，不影响使用
+  }
+
+  /// 删除会话：退出它包含的全部房间。只影响自己，对方仍保留聊天记录。
+  Future<void> deleteConversation(String roomId) async {
+    final ids = [for (final r in conversationRooms(roomId)) r.roomId];
+    try {
+      await Future.wait([for (final id in ids) leave(id)]);
+    } finally {
+      final gone = ids.where((id) => !_rooms.containsKey(id)).toSet();
+      if (_direct.values.any((l) => l.any(gone.contains))) {
+        _direct = {
+          for (final MapEntry(:key, :value) in _direct.entries)
+            if (value.any((id) => !gone.contains(id))) key: value.where((id) => !gone.contains(id)).toList(),
+        };
+        await _saveDirect();
+      }
+    }
   }
 
   /// 把用户输入的 "qwen" / "@qwen" / "@qwen:synneu.io" 补全为完整用户 ID
   String normalizeUserId(String input) {
-    var s = input.trim();
+    var s = input.trim().toLowerCase();
     if (!s.startsWith('@')) s = '@$s';
     if (!s.contains(':')) s = '$s:${_session?.serverName ?? ''}';
     return s;

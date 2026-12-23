@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 
 import '../data/matrix_service.dart';
 import '../domain/im_models.dart';
+import 'delete_conversation.dart';
 import 'im_provider.dart';
 import 'voice_call_page.dart';
 
@@ -308,24 +309,41 @@ Future<String?> _ask(BuildContext context, String title, String hint) {
   );
 }
 
-class _RoomTile extends StatelessWidget {
+class _RoomTile extends ConsumerWidget {
   final ImRoom room;
   final MatrixService mx;
   const _RoomTile({required this.room, required this.mx});
 
   @override
-  Widget build(BuildContext context) {
-    final name = room.displayName(mx.myUserId);
-    final last = room.lastMessage;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final last = mx.messagesOf(room.roomId).lastOrNull;
     final preview = last == null
         ? ''
         : '${last.sender == mx.myUserId ? '我' : mx.displayNameOf(room.roomId, last.sender)}：${last.body}';
-    return ListTile(
-      leading: CircleAvatar(child: Icon(room.isGroup ? Icons.groups_outlined : Icons.person_outline)),
-      title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text(preview.replaceAll('\n', ' '), maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: last == null ? null : Text(_fmtTime(last.time), style: Theme.of(context).textTheme.bodySmall),
-      onTap: () => context.push('/im/room/${Uri.encodeComponent(room.roomId)}'),
+    final cs = Theme.of(context).colorScheme;
+    // 左滑或长按删除
+    return Dismissible(
+      key: ValueKey(room.roomId),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        color: cs.errorContainer,
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Icon(Icons.delete_outline, color: cs.onErrorContainer),
+      ),
+      // 删除成功后列表会随 MatrixService 刷新，这里始终返回 false，不由 Dismissible 移除
+      confirmDismiss: (_) async {
+        await confirmDeleteConversation(context, ref, room);
+        return false;
+      },
+      child: ListTile(
+        leading: CircleAvatar(child: Icon(mx.peerOf(room) == null ? Icons.groups_outlined : Icons.person_outline)),
+        title: Text(mx.titleOf(room), maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text(preview.replaceAll('\n', ' '), maxLines: 1, overflow: TextOverflow.ellipsis),
+        trailing: last == null ? null : Text(_fmtTime(last.time), style: Theme.of(context).textTheme.bodySmall),
+        onTap: () => context.push('/im/room/${Uri.encodeComponent(room.roomId)}'),
+        onLongPress: () => confirmDeleteConversation(context, ref, room),
+      ),
     );
   }
 }

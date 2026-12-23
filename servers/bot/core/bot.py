@@ -51,6 +51,24 @@ def is_dm(room_id: str) -> bool:
     return len([u for u in room_members.get(room_id, ()) if u != MX_USER and not is_bot(u)]) <= 1
 
 
+def nobody_left(room_id: str) -> bool:
+    """真人都退出了（在 App 里删除了会话），只剩 AI。"""
+    members = room_members.get(room_id)
+    return bool(members) and all(u == MX_USER or is_bot(u) for u in members)
+
+
+async def close_room(room_id: str, operator) -> None:
+    """用户删除了会话：不再往这里发通知，自己也退出。对方再次发起聊天时会新建房间。"""
+    if operator:
+        operator.room_closed(room_id)
+    try:
+        await mx.leave(room_id)
+        room_members.pop(room_id, None)
+        log.info("left %s: no user in it any more", room_id)
+    except httpx.HTTPError as e:
+        log.warning("leave failed: %s", e)
+
+
 def is_mentioned(body: str, content: dict) -> bool:
     if MX_USER in content.get("m.mentions", {}).get("user_ids", []):
         return True
@@ -228,6 +246,9 @@ async def main() -> None:
             events = room.get("timeline", {}).get("events", [])
             if any(e.get("type") == "m.room.member" for e in events + room.get("state", {}).get("events", [])):
                 await refresh_members(room_id)
+                if nobody_left(room_id):
+                    await close_room(room_id, operator)
+                    continue
             if first:
                 continue
             for ev in events:

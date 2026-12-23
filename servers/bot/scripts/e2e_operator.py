@@ -9,12 +9,17 @@
 import argparse
 import asyncio
 import io
+import sys
 import time
 import wave
+from pathlib import Path
 from urllib.parse import quote
 
 import httpx
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from e2e_rooms import temp_rooms  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--user", required=True)
@@ -272,7 +277,7 @@ async def voice_test(c, h, room):
 
 
 async def main():
-    async with httpx.AsyncClient(timeout=60) as c:
+    async with httpx.AsyncClient(timeout=60) as c, temp_rooms(c):
         r = await c.post(f"{HS}/_matrix/client/v3/login", json={
             "type": "m.login.password", "identifier": {"type": "m.id.user", "user": args.user}, "password": args.password})
         h = {"Authorization": f"Bearer {r.json()['access_token']}"}

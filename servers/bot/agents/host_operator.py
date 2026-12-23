@@ -20,7 +20,7 @@ import httpx
 
 import tools
 from agents import claude_code, connector, zeroclaw_bridge as zc_bridge
-from agents.notify import notify_room, set_notify_room
+from agents.notify import forget_notify_room, notify_room, set_notify_room
 from agents.zeroclaw import Permission, SessionStore, ToolCall, TurnHandlers, ZeroClaw
 from agents.zeroclaw_bridge import STOP_RE, USE_ZEROCLAW, console, permission_action, tool_action
 from core import gateway
@@ -405,6 +405,12 @@ async def stop() -> None:
         claude_watcher.cancel()
     if zc:
         await zc.close()
+
+
+def room_closed(room_id: str) -> None:
+    """用户删除了这个会话：通知和确认改发到上一个还在用的私聊。"""
+    forget_notify_room(room_id)
+    claude_waiting.pop(room_id, None)
 
 
 async def handle(room_id: str, sender: str, body: str) -> None:
