@@ -222,8 +222,9 @@ async def voice_token(req: TokenRequest, authorization: str = Header(""), host: 
             raise HTTPException(403, "not a member of this room")
         room = _room_name("mx", req.room_id)
         if not req.agent_name:
-            # 房间里有哪个语音 AI 的账号（已加入或已邀请）就派发它，例如和 @mac 的私聊 → mac-ai
-            for name, mx_user in VOICE_AGENTS.items():
+            # 房间里有哪个语音 AI 的账号（已加入或已邀请）就派发它，例如和 @mac 的私聊 → mac-ai。
+            # 默认的语音助手排最后：它可能因为以前的通话被邀请进来过，不能抢接打给 @mac 的电话
+            for name, mx_user in sorted(VOICE_AGENTS.items(), key=lambda kv: kv[0] == DEFAULT_AGENT):
                 if membership.get(mx_user) in ("join", "invite"):
                     agent_name = name
                     break

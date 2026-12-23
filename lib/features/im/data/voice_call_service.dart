@@ -81,6 +81,9 @@ class VoiceCallService extends ChangeNotifier {
   Timer? _takeOver;
   int _callGen = 0; // 每次拨打、挂断加一：让上一通电话里还没完成的重连作废
   bool _muted = false;
+  VideoTrack? _screen;
+  bool _screenBusy = false;
+  bool _screenWanted = false; // 断线重新加入后，自动恢复之前打开的画面
   CallMode _mode = CallMode.standard;
   AudioRoute _route = AudioRoute.speaker;
   List<AudioRoute> _routes = const [];
@@ -101,6 +104,12 @@ class VoiceCallService extends ChangeNotifier {
   /// 对方的名字；和 AI 通话时为 null
   String? get personName => _personName;
 
+  /// 接电话的 AI 的名字；还没进来时为 null
+  String? get agentName {
+    final name = _personName == null ? _agent?.name : null;
+    return name == null || name.isEmpty ? null : name;
+  }
+
   /// 对方（AI 或真人）进来过
   bool get remoteJoined => _remoteJoined;
 
@@ -110,6 +119,15 @@ class VoiceCallService extends ChangeNotifier {
   /// 这通电话的唯一 ID：断线重连时不变，凭它回到同一个 AI；重新拨打会换新的
   String? get callId => _callId;
   bool get muted => _muted;
+
+  /// 对方电脑的实时画面；没有打开时为 null
+  VideoTrack? get screen => _screen;
+
+  /// 这个 AI 支持“看屏幕”（能操作电脑的 bot 会在参与者属性里说明）
+  bool get screenAvailable => inCall && _agent?.attributes[_screenKey] != null;
+
+  /// 正在等对方打开或关闭画面
+  bool get screenBusy => _screenBusy;
 
   /// 通话中网络断了，正在自动重连
   bool get reconnecting => _reconnecting;
@@ -150,6 +168,7 @@ class VoiceCallService extends ChangeNotifier {
     _agentState = AgentState.unknown;
     agentIdentity = null;
     _muted = false;
+    _screenWanted = false;
     _reconnecting = false;
     _setState(CallState.connecting);
 
@@ -234,6 +253,51 @@ class VoiceCallService extends ChangeNotifier {
     for (final p in room.remoteParticipants.values) {
       _onRemote(p);
     }
+    unawaited(_restoreScreen());
+  }
+
+  // ── 看屏幕 ─────────────────────────────────────────────────────
+  // 服务端见 servers/bot/voice/screen_share.py：属性 off / on 表示是否支持、是否打开；用同名 RPC 开关。
+
+  static const _screenKey = 'io.synneu.screen';
+
+  RemoteParticipant? get _agent => _room?.remoteParticipants[agentIdentity];
+
+  /// 打开或关闭对方电脑的画面；失败时返回原因
+  Future<String?> setScreen(bool on) async {
+    final room = _room;
+    final agent = agentIdentity;
+    if (room == null || agent == null || _screenBusy) return null;
+    _screenBusy = true;
+    _screenWanted = on;
+    notifyListeners();
+    try {
+      await room.localParticipant!.performRpc(PerformRpcParams(
+        destinationIdentity: agent,
+        method: _screenKey,
+        payload: jsonEncode({'on': on}),
+        responseTimeoutMs: const Duration(seconds: 25),
+      ));
+      return null;
+    } catch (e) {
+      debugPrint('screen: $e');
+      _screenWanted = false;
+      return e is RpcError && e.code == 1500 ? e.message : '没有成功，请再试一次';
+    } finally {
+      _screenBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _restoreScreen() async {
+    if (_screenWanted && _agent?.attributes[_screenKey] == 'off') await setScreen(true);
+  }
+
+  void _onTrack(RemoteTrackPublication pub, Track? track) {
+    if (pub.source != TrackSource.screenShareVideo) return;
+    _screen = track is VideoTrack ? track : null;
+    if (_screen != null) _screenWanted = true; // 也可能是说“给我看屏幕”打开的
+    notifyListeners();
   }
 
   bool get _waitingRemote => (_withAgent || _personName != null) && agentIdentity == null;
@@ -301,6 +365,7 @@ class VoiceCallService extends ChangeNotifier {
     }
     notifyListeners();
     await _refreshRoutes(autoSelect: true);
+    unawaited(_restoreScreen());
     // 真全双工的 AI 由 rtc-auth 通知加入：断得太久它已经离开时，重新请它进来（还在时服务端不会重复加入）
     if (_mode != CallMode.duplex || !_withAgent) return;
     await Future<void>.delayed(const Duration(seconds: 3));
@@ -362,7 +427,13 @@ class VoiceCallService extends ChangeNotifier {
   void _bindEvents(Room room) {
     _listener!
       ..on<ParticipantConnectedEvent>((e) => _onRemote(e.participant))
-      ..on<ParticipantAttributesChanged>((e) => _readAgentState(e.participant))
+      ..on<ParticipantAttributesChanged>((e) {
+        if (!_reconnecting && !_screenBusy && e.attributes[_screenKey] == 'off') _screenWanted = false; // 对方关掉了
+        _readAgentState(e.participant);
+        notifyListeners();
+      })
+      ..on<TrackSubscribedEvent>((e) => _onTrack(e.publication, e.track))
+      ..on<TrackUnsubscribedEvent>((e) => _onTrack(e.publication, null))
       ..on<ParticipantDisconnectedEvent>((e) {
         if (e.participant.identity == agentIdentity) {
           _agentState = AgentState.unknown;
@@ -582,6 +653,7 @@ class VoiceCallService extends ChangeNotifier {
   Future<void> _closeRoom({bool leave = true}) async {
     final room = _room;
     _room = null;
+    _screen = null;
     await _listener?.dispose();
     _listener = null;
     if (room != null) {

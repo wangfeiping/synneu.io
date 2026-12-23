@@ -14,10 +14,10 @@
 main.py             启动文字端（BOT_PROFILE 指定配置）；语音端是 python -m voice.agent start
 core/               配置、Matrix、网关调用、主循环和聊天
 policy/             shell：命令风险判断（safe 直接执行 / confirm 要确认 / deny 拒绝）；audit：审计日志
-tools/              工具：common（登记、判断、执行）、macos、linux、display、desktop（@ubuntu 的浏览器和应用）
+tools/              工具：common（登记、判断、执行）、macos、linux、display、screen_capture（连续采集屏幕）、desktop（@ubuntu 的浏览器和应用）
 desktop/            @ubuntu 的虚拟桌面服务（单独的系统用户运行）
 agents/             操作本机：host_operator（工具循环和确认）、ZeroClaw、Claude Code；connector / runners：把本机 agent 提供给网关
-voice/              语音端（LiveKit Agents）：agent（通话流程，所有配置共用）、operator_agents（通话中操作本机）
+voice/              语音端（LiveKit Agents）：agent（通话流程，所有配置共用）、operator_agents（通话中操作本机）、screen_share（通话中看屏幕，仅 @mac）
 profiles/           各 bot 的配置
 deploy/             部署脚本和说明
 ```

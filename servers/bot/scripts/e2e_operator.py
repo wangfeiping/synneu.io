@@ -1,6 +1,6 @@
 """能操作本机的 bot（@mac / @ubuntu）端到端测试：用允许的账号私聊，验证工具调用、确认/取消流程、语音通话和越权拦截。
 
-  python scripts/e2e_operator.py --user me --password xxx [--host 192.168.3.7] [--bot ubuntu] [--only text|voice|security]
+  python scripts/e2e_operator.py --user me --password xxx [--host 192.168.3.7] [--bot ubuntu] [--only text|voice|security|screen]
 
 依赖：pip install livekit httpx numpy（bot 的虚拟环境里已经有）
 测试会在 bot 的家目录下创建并保留一个 synneu_bot_test.txt。
@@ -27,7 +27,7 @@ ap.add_argument("--password", required=True)
 ap.add_argument("--host", default="192.168.3.7")
 ap.add_argument("--server-name", default="synneu.io")
 ap.add_argument("--gateway-token", default="", help="测试语音时用来合成提问/转写回答（servers/.env 的 MODEL_GATEWAY_TOKEN）")
-ap.add_argument("--only", choices=["text", "voice", "security"], help="只跑一部分；各部分互不依赖，可以同时运行")
+ap.add_argument("--only", choices=["text", "voice", "security", "screen"], help="只跑一部分（screen：通话中看屏幕，只能单独指定）；各部分互不依赖，可以同时运行")
 ap.add_argument("--bot", default="mac", choices=["mac", "ubuntu"])
 ap.add_argument("--other", default="", help="其他账号 用户名:密码，用来验证会被拒绝（security）")
 ap.add_argument("--zeroclaw", action="store_true", help="@mac 使用 BRAIN=zeroclaw：额外测试「停」中断正在执行的命令")
@@ -276,6 +276,87 @@ async def voice_test(c, h, room):
     ok(f"通话中执行的工具：{tools[0]}")
 
 
+async def screen_test(c, h, room):
+    """看屏幕：用 App 同样的方式打开 / 关闭，再用语音打开 / 关闭，检查收到的画面。"""
+    from livekit import rtc
+    print(f"▶ 看屏幕：在 @{args.bot} 私聊中通话")
+    info = (await c.post(f"{AUTH}/v1/voice/token", headers=h, json={"room_id": room})).json()
+    lk = rtc.Room()
+    frames, sizes, reading = [], set(), {}
+
+    async def watch(track):
+        async for ev in rtc.VideoStream(track, format=rtc.VideoBufferType.I420):
+            f = ev.frame
+            y = np.frombuffer(f.data, np.uint8)[:f.width * f.height]
+            frames.append((time.time(), float(y.mean()), float(y.std())))
+            sizes.add((f.width, f.height))
+
+    def subscribed(t, *_):
+        if t.kind == rtc.TrackKind.KIND_VIDEO:
+            reading[t.sid] = asyncio.ensure_future(watch(t))
+    lk.on("track_subscribed", subscribed)
+    lk.on("track_unsubscribed", lambda t, *_: reading.pop(t.sid, None))
+    await lk.connect(info["url"], info["token"])
+    src = rtc.AudioSource(24000, 1, queue_size_ms=60)
+    await lk.local_participant.publish_track(rtc.LocalAudioTrack.create_audio_track("mic", src),
+                                             rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE))
+
+    async def say(text):
+        r = await c.post(f"{GW}/audio/speech", headers={"Authorization": f"Bearer {args.gateway_token}"},
+                         json={"input": text, "response_format": "wav", "voice": "60"})
+        with wave.open(io.BytesIO(r.content)) as w:
+            pcm = np.concatenate([np.frombuffer(w.readframes(w.getnframes()), np.int16), np.zeros(24000, np.int16)])
+        for i in range(0, len(pcm), 480):
+            ch = pcm[i:i + 480]
+            await src.capture_frame(rtc.AudioFrame(np.pad(ch, (0, 480 - len(ch))).tobytes(), 24000, 1, 480))
+
+    async def until(cond, what, timeout=20):
+        end = time.time() + timeout
+        while not cond():
+            if time.time() > end:
+                raise SystemExit(f"✘ 等不到：{what}")
+            await asyncio.sleep(0.1)
+
+    def attr():
+        p = lk.remote_participants.get(MAC)
+        return p and p.attributes.get("io.synneu.screen")
+
+    async def switch(on):
+        await lk.local_participant.perform_rpc(destination_identity=MAC, method="io.synneu.screen",
+                                               payload='{"on": %s}' % str(on).lower(), response_timeout=25)
+    try:
+        await until(lambda: attr() == "off", "bot 声明支持看屏幕（SCREEN_SHARE 是否为 off）", 30)
+        ok("支持看屏幕，默认关闭")
+        t = time.time()
+        try:
+            await switch(True)
+        except rtc.RpcError as e:
+            raise SystemExit(f"✘ 打开失败：{e.message}")
+        await until(lambda: frames, "第一帧画面")
+        ok(f"按钮打开，{time.time() - t:.1f}s 后看到画面")
+        n = len(frames)
+        await asyncio.sleep(6)
+        got = frames[n:]
+        ok(f"画面 {sorted(sizes)}，6 秒 {len(got)} 帧，亮度 {got[-1][1]:.0f}、对比 {got[-1][2]:.0f}")
+        if len(got) < 4 or got[-1][2] < 2:
+            raise SystemExit("✘ 画面没有更新，或者是纯色（屏幕锁定 / 没有权限？）")
+        await switch(False)
+        await until(lambda: attr() == "off" and not reading, "画面关闭")
+        ok("按钮关闭")
+        if args.gateway_token:
+            await asyncio.sleep(3)
+            n = len(frames)
+            await say("给我看屏幕")
+            await until(lambda: len(frames) > n, "说“给我看屏幕”后的画面")
+            ok("说“给我看屏幕”打开")
+            await asyncio.sleep(4)
+            await say("关掉屏幕")
+            await until(lambda: attr() == "off" and not reading, "说“关掉屏幕”后关闭")
+            ok("说“关掉屏幕”关闭")
+    finally:
+        await lk.disconnect()
+
+
 async def main():
     async with httpx.AsyncClient(timeout=60) as c, temp_rooms(c):
         r = await c.post(f"{HS}/_matrix/client/v3/login", json={
@@ -287,6 +368,8 @@ async def main():
             await security_tests(c, h)
         if args.only in (None, "voice"):
             await voice_test(c, h, await new_room(c, h))
+        if args.only == "screen":
+            await screen_test(c, h, await new_room(c, h))
         print("✔ 全部通过")
 
 

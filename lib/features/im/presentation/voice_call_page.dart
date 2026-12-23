@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/voice_call_service.dart';
 import 'im_provider.dart';
+import 'screen_view.dart';
 
 /// 发起通话前选择模式；取消返回 null。
 Future<CallMode?> pickCallMode(BuildContext context) {
@@ -117,6 +118,14 @@ class VoiceCallPage extends ConsumerStatefulWidget {
 
 class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
   Timer? _ticker;
+  bool _full = false; // 画面全屏
+
+  Future<void> _toggleScreen(VoiceCallService call) async {
+    final err = await call.setScreen(call.screen == null);
+    if (err != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err), duration: const Duration(seconds: 8)));
+    }
+  }
 
   @override
   void initState() {
@@ -160,6 +169,12 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
       CallState.idle => ('', Icons.call),
     };
 
+    final screen = call.screen;
+    if (_full && screen == null) _full = false; // 画面关掉或断线：回到通话界面
+    if (_full) {
+      return FullScreenView(track: screen!, call: call, onExit: () => setState(() => _full = false));
+    }
+
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) call.reset();
@@ -179,14 +194,18 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
         body: SafeArea(
           child: Column(
             children: [
+              if (screen != null)
+                ScreenPanel(track: screen, onFullScreen: () => setState(() => _full = true))
+              else ...[
               const SizedBox(height: 24),
               _Pulse(active: call.agentState == AgentState.speaking, child: CircleAvatar(
                 radius: 48,
                 backgroundColor: cs.primaryContainer,
                 child: Icon(statusIcon, size: 44, color: cs.onPrimaryContainer),
               )),
+              ],
               const SizedBox(height: 16),
-              Text(person ?? '语音助手', style: Theme.of(context).textTheme.titleLarge),
+              Text(person ?? call.agentName ?? '语音助手', style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 4),
               Text(statusText, style: TextStyle(color: cs.onSurfaceVariant)),
               if (call.startedAt != null && call.inCall)
@@ -210,6 +229,16 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
                             label: call.muted ? '已静音' : '静音',
                             onTap: call.toggleMute,
                           ),
+                          if (call.screenAvailable)
+                            RoundCallButton(
+                              icon: call.screenBusy
+                                  ? Icons.hourglass_top
+                                  : screen == null
+                                      ? Icons.desktop_windows_outlined
+                                      : Icons.desktop_access_disabled_outlined,
+                              label: screen == null ? '看屏幕' : '关闭画面',
+                              onTap: () => _toggleScreen(call),
+                            ),
                           RoundCallButton(
                             icon: Icons.call_end,
                             label: '挂断',

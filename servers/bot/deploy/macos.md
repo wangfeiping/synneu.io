@@ -22,7 +22,7 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 | `quit_app` | 退出应用 | **是** |
 | `run_applescript` | 控制应用、输入文字、按键 | **是** |
 | `list_apps` / `system_status` | 运行中的应用、系统状态 | 否 |
-| `screenshot` | 截屏发到聊天里；可让视觉模型 `qwen3-vl` 描述屏幕内容 | 否 |
+| `screenshot` | 截屏发到聊天里；可让视觉模型描述屏幕内容 | 否 |
 | `set_volume` / `notify` | 调音量、发系统通知 | 否 |
 
 示例：“看看磁盘还剩多少空间”、“打开 Safari 访问 github.com”、“截个图看看屏幕上有什么”、“把音量调到 30”、“在 ~/code 里 git pull 一下”（需要确认）。
@@ -62,7 +62,7 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
    | 自动化（Automation）→ 终端 | `run_shell` 在“终端”窗口里执行命令（能看到命令和输出，需要时可以在窗口里输入密码）；未授权时退回后台执行。`.env` 设 `SHOW_TERMINAL=off` 可关闭 |
    | 自动化（Automation）→ System Events 等 | AppleScript 控制其他应用、`quit_app`、`list_apps`、`system_status` 里的“最前面的应用” |
    | 辅助功能（Accessibility） | System Events 输入文字和按键 |
-   | 屏幕录制（Screen Recording） | `screenshot` |
+   | 屏幕录制（Screen Recording，“录屏与系统录音”） | `screenshot`、通话中“看屏幕”。允许后重启：`launchctl kickstart -k gui/$(id -u)/io.synneu.macbot.voice`（text 同理） |
    | 完全磁盘访问（可选） | 读取“文稿”“桌面”等受保护目录 |
 
 ## 显示器（物理优先，没有时用虚拟显示器）
@@ -86,6 +86,12 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 
 - App →“新聊天”→ **Mac mini**：文字指令。
 - 在和 Mac mini 的会话里点 📞：rtc-auth 看到房间里有 `@mac`，会派发 `mac-ai`，用语音操作 Mac。通话记录、执行的命令、截图都会写回这个会话。
+- **看屏幕**：通话中点 App 的“看屏幕”，或说“给我看屏幕 / 关掉屏幕”，实时查看主显示器的画面（最高 1080p、每秒 12 帧，可全屏、双指放大）。
+  只能看，不能远程点击；默认关闭，挂断或断线就停，断线恢复后 App 会自动重新打开；只有 `ALLOWED_USERS` 里的账号收得到画面。
+  看屏幕期间显示器保持点亮；Mac 已锁屏时只能看到锁屏界面，AI 会提醒先解锁。
+  首次使用时 macOS 还会弹出“python3.12 正在请求绕过系统…直接访问屏幕和音频”，点“允许”；系统以后可能再次询问。
+  打开、停止都会写进会话和 `state/audit.jsonl`。画面会带出屏幕上的一切（通知、密码、聊天），看的时候请留意。
+  `.env` 里 `SCREEN_SHARE=off` 关闭这个功能；`SCREEN_SHARE=test` 传测试图案，不需要屏幕录制权限，用来检查链路。
 - 群聊里 `@mac` 才会回应。
 
 ## 配置项
@@ -108,6 +114,8 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 # --only text / --only voice 只跑一部分，两部分可以同时运行；BRAIN=zeroclaw 时加 --zeroclaw
 # Mac 上同时只能稳定接听一通电话，不要并行跑多个语音测试
 ```
+
+加 `--only screen` 只测通话中“看屏幕”。
 
 依次验证：只读命令直接执行 → 写文件要求确认 →「确认」后执行 →「取消」后不执行 → 语音通话派发 mac-ai → 语音提问后它调用终端并用语音回答。
 

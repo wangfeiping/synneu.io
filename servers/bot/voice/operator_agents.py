@@ -12,7 +12,7 @@ import re
 import time
 from typing import TYPE_CHECKING
 
-from livekit.agents import Agent, AgentSession, RunContext, function_tool, llm
+from livekit.agents import Agent, AgentSession, RunContext, StopResponse, function_tool, llm
 
 import tools
 from agents import zeroclaw_bridge as zc_bridge
@@ -20,6 +20,7 @@ from agents.zeroclaw import Permission, ToolCall, TurnHandlers, ZeroClaw
 from agents.zeroclaw_bridge import STOP_RE, console, permission_action, tool_action
 from core.settings import SYSTEM_PROMPT
 from policy import audit
+from voice.screen_share import ScreenShare, voice_command
 
 if TYPE_CHECKING:
     from voice.agent import TranscriptPoster as Poster
@@ -48,7 +49,20 @@ VOICE_RULES = """
 每次用户提出新的操作都要重新调用工具，不能因为之前做过类似的操作就只口头答应。"""
 
 
+async def screen_command(agent: "LocalAgent | ZeroClawVoiceAgent", text: str) -> None:
+    """“给我看屏幕 / 关掉屏幕”由程序直接处理，不经过模型；处理后抛 StopResponse，这句话不再生成回答。"""
+    want = voice_command(text) if agent.screen else None
+    if want is None:
+        return
+    err = await agent.screen.set(want)
+    log.info("screen command %r → %s", text, err or want)
+    agent.session.say(f"没能打开画面。{err}。" if err else "好的，画面已经打开。" if want else "好的，画面已经关掉。")
+    raise StopResponse()
+
+
 class LocalAgent(Agent):
+    screen: ScreenShare | None = None
+
     def __init__(self, poster: "Poster | None", caller: str) -> None:
         self.poster, self.caller = poster, caller
         self.pending: tuple[str, dict] | None = None
@@ -65,6 +79,7 @@ class LocalAgent(Agent):
         if merged != text:
             log.info("spelled letters merged: %r → %r", text, merged)
             new_message.content = [merged]
+        await screen_command(self, merged)
         self.last_user_text = merged
         self.last_user_at = time.time()
         self.tool_called = False
@@ -144,6 +159,8 @@ class ZeroClawVoiceAgent(Agent):
     - 用户说“停 / 取消”或插话打断正在执行的任务时，发 session/cancel（正在执行的命令连同子进程被结束）。
     """
 
+    screen: ScreenShare | None = None
+
     def __init__(self, poster: "Poster | None", caller: str) -> None:
         super().__init__(instructions="（由 ZeroClaw 处理）")
         self.poster, self.caller = poster, caller
@@ -159,6 +176,7 @@ class ZeroClawVoiceAgent(Agent):
 
     async def on_user_turn_completed(self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage) -> None:
         text = merge_spelled(new_message.text_content or "")
+        await screen_command(self, text)
         self.user_text = text
         running = self.task is not None and not self.task.done()
         log.info("user turn: %r (running=%s, waiting_permission=%s)", text, running,

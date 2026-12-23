@@ -29,7 +29,9 @@ from core.settings import (
 )
 
 if OPERATOR:
+    from tools import screen_capture
     from voice import operator_agents
+    from voice.screen_share import ScreenShare
 
 log = logging.getLogger("bot.voice")
 logging.getLogger().handlers.clear()         # livekit 有自己的日志输出（子进程的也由它转发），避免每行出现两次
@@ -134,6 +136,14 @@ async def entrypoint(ctx: JobContext) -> None:
     else:
         agent = Agent(instructions=SYSTEM_PROMPT)
 
+    share = None
+    if OPERATOR and screen_capture.available():
+        async def note(text: str) -> None:
+            if poster:
+                await poster.send(text, tool=True)
+        share = agent.screen = ScreenShare(ctx.room, caller, note, session.say)
+        ctx.add_shutdown_callback(share.aclose)
+
     @session.on("conversation_item_added")
     def _on_item(ev: ConversationItemAddedEvent) -> None:
         item = ev.item
@@ -164,6 +174,8 @@ async def entrypoint(ctx: JobContext) -> None:
 
     closing: list[asyncio.Task] = []
     await session.start(agent=agent, room=ctx.room)
+    if share:
+        await share.setup()
     await session.say(VOICE.get("greeting") or f"你好，我是{DISPLAY_NAME}。")
 
 

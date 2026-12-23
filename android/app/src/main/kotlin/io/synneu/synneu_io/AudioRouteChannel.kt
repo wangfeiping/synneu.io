@@ -27,7 +27,11 @@ import io.flutter.plugin.common.MethodChannel
  * 但音乐类应用照常能用。选它时把音频模式切回 MODE_NORMAL：Android 在非通话模式下会把语音流送到 A2DP，
  * 麦克风用手机自带的（硬件回声消除关闭，戴耳机时没有回声问题；WebRTC 的软件回声消除仍然开着）。
  */
-class AudioRouteChannel(private val context: Context, messenger: BinaryMessenger) : MethodChannel.MethodCallHandler {
+class AudioRouteChannel(
+    private val context: Context,
+    messenger: BinaryMessenger,
+    private val keepScreenOn: (Boolean) -> Unit,
+) : MethodChannel.MethodCallHandler {
     private val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val channel = MethodChannel(messenger, "io.synneu/audio_route")
     private val main = Handler(Looper.getMainLooper())
@@ -79,6 +83,11 @@ class AudioRouteChannel(private val context: Context, messenger: BinaryMessenger
                 "openAppDetails" -> result.success(BackgroundPolicy.openAppDetails(context))
                 "stopCallService" -> {
                     CallService.stop(context)
+                    result.success(null)
+                }
+                // 看电脑画面时不自动熄屏
+                "keepScreenOn" -> {
+                    keepScreenOn(call.arguments == true)
                     result.success(null)
                 }
                 "reset" -> {
