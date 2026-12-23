@@ -1,0 +1,3 @@
+# 只用于 @ubuntu 的虚拟桌面（desktop/server.py）
+playwright==1.66.1
+mss==10.2.0

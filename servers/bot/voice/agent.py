@@ -78,7 +78,9 @@ def make_tts() -> openai.TTS:
 
 
 # host / port：worker 的健康检查，只给本机用
-server = AgentServer(setup_fnc=prewarm, num_idle_processes=1, host="127.0.0.1", port=int(os.environ.get("AGENT_HTTP_PORT", "50008")))
+# 默认按 CPU 占用决定接不接电话：机器上有别的程序在忙时就没人接听。这里是个人服务器，改为只按通话数量，同时最多 4 路
+server = AgentServer(setup_fnc=prewarm, num_idle_processes=1, load_fnc=lambda s: len(s.active_jobs) / 4, load_threshold=0.99,
+                     host="127.0.0.1", port=int(os.environ.get("AGENT_HTTP_PORT", "50008")))
 
 
 @server.rtc_session(agent_name=VOICE["agent_name"], on_request=on_request)

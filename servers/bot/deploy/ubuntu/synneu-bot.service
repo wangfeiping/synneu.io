@@ -1,6 +1,7 @@
 [Unit]
 Description=synneu bot（@ubuntu）
 Wants=network-online.target
+StartLimitIntervalSec=0
 After=network-online.target docker.service
 
 [Service]
@@ -13,7 +14,6 @@ Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 ExecStart=/opt/synneu-bot/venv/bin/python main.py ubuntu
 Restart=always
 RestartSec=5
-StartLimitIntervalSec=0
 KillMode=mixed
 TimeoutStopSec=30
 

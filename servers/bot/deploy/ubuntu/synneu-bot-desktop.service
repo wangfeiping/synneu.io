@@ -1,0 +1,54 @@
+[Unit]
+Description=synneu bot（@ubuntu）的虚拟桌面和浏览器
+Wants=network-online.target
+StartLimitIntervalSec=0
+After=network-online.target
+
+[Service]
+# 网页内容不可信：用单独的用户，读不到 bot 的对话、审计和密钥。组和 bot 相同，bot 才能连接 socket
+User=synneu-desktop
+Group=synneu-bot
+WorkingDirectory=/opt/synneu-bot/app
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/synneu-bot-desktop LANG=C.UTF-8
+ExecStart=/usr/bin/dbus-run-session -- /opt/synneu-bot/venv/bin/python desktop/server.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+
+RuntimeDirectory=synneu-desktop
+RuntimeDirectoryMode=0750
+StateDirectory=synneu-bot-desktop
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/run/docker.sock -/run/containerd -/var/lib/docker -/etc/synneu-bot -/run/synneu-op
+PrivateTmp=yes
+PrivateDevices=yes
+
+# 网页不能访问本机和局域网里的服务（Ollama、路由器管理页等没有鉴权的端口）；只放行本机的 DNS
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7
+IPAddressAllow=127.0.0.53/32
+
+# 不能提升权限。没有 RestrictNamespaces：Chrome 自己的沙箱要用命名空间
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=~@module @reboot @swap @raw-io @clock @cpu-emulation @obsolete
+SystemCallErrorNumber=EPERM
+
+MemoryMax=6G
+TasksMax=1024
+
+[Install]
+WantedBy=multi-user.target
