@@ -40,7 +40,14 @@
 - **私聊**：AI 对每条消息都回复。**群聊**：只有被提到（`@qwen`、`千问`）时才回复。AI 之间不会互相触发，除非被明确提到。
 - **会话**：和同一个人（或 AI）始终只有一个会话。App 按房间成员判断对方是谁；如果已有多个房间，合并成一条显示，新消息都发到最早建的那个房间。打电话时自动加入的 `@voice` 不算第三个人；新建群组只邀请一个人时，直接打开和 TA 的会话。
 - **删除会话**：在列表中左滑或长按，或在聊天页菜单里选“删除会话”。只影响自己（退出房间，看不到以前的记录，不能恢复），对方仍保留记录。AI 发现房间里没有真人了会自己退出；`@mac` 的 Claude 通知和确认改发到上一个还在用的私聊。
-- **语音通话**：在任意会话里点电话图标即可通话。rtc-auth 用你的 Matrix 身份签发 LiveKit 令牌，并按房间成员派发语音 AI：房间里有 `@mac` 就由它接听，有 `@ubuntu` 就由它接听（两者只接 `@test` 的电话），否则由 `@voice` 接听。通话的文字记录会以接听者的身份写回这个 Matrix 房间。
+- **联系人**：App 不内置名单，列表和搜索都来自服务器（rtc-auth 的 `GET /v1/users?q=`，需要登录）。名单就是 homeserver 上的账号，用 `create-users.sh` 新建后几秒内就能搜到，停用后自动消失。
+  名字取自 Matrix 显示名；哪些账号是 AI、它们的说明写在 [`rtc-auth/ai-users.json`](./rtc-auth/ai-users.json)（改后 `docker compose up -d --build rtc-auth`）。
+  rtc-auth 用只读数据库账号 `directory` 查询，只能读用户 ID、状态和显示名，读不到密码、令牌和聊天内容（[`directory-role.sql`](./rtc-auth/directory-role.sql)）。
+  **测试阶段所有账号互相可见，可以直接聊天和通话**；App 会自动接受私聊邀请。加好友以后再做。
+- **和真人通话**：联系人或会话里点电话图标，对方的 App 响铃（锁屏时亮屏显示，也可以在通知上接听、拒接），45 秒没接自动取消。通话结束后在会话里留一条记录。
+  App 要在运行并保持连接才会响铃（目前没有推送服务）；双方都要用支持来电的新版 App。
+  实现：双方通过 Matrix 房间里的 `io.synneu.call` 事件联络（`invite` / `accept` / `reject` / `cancel` / `hangup`，同一个 `call_id`），声音走同一个 LiveKit 房间，不派发 AI。
+- **和 AI 通话**：在和 AI 的会话或群组里点电话图标。rtc-auth 用你的 Matrix 身份签发 LiveKit 令牌，并按房间成员派发语音 AI：房间里有 `@mac` 就由它接听，有 `@ubuntu` 就由它接听（两者只接 `@test` 的电话），否则由 `@voice` 接听。通话的文字记录会以接听者的身份写回这个 Matrix 房间。
 
 ## 服务清单
 
@@ -48,7 +55,8 @@
 |---|---|---|
 | synapse + postgres | 50000 | Matrix homeserver。关闭联邦、关闭开放注册 |
 | livekit | 50002 信令 / 50003 ICE-TCP / UDP 50000–50100 | WebRTC SFU，host 网络 |
-| rtc-auth | 50001 | Matrix access token → LiveKit 令牌（作用同 lk-jwt-service） |
+| rtc-auth | 50001 | Matrix access token → LiveKit 令牌（作用同 lk-jwt-service）；用户目录（App 的联系人） |
+| directory-role | — | 建立用户目录用的只读数据库账号，执行一次就退出 |
 | speech | 127.0.0.1:8091 | OpenAI 兼容 `/v1/audio/transcriptions`、`/v1/audio/speech`（sherpa-onnx CPU） |
 | voice-agent | — | `bot/` 的 `voice` 配置，LiveKit Agents：Silero VAD → SenseVoice → qwen3.5 → Kokoro，支持打断 |
 | qwen-bot | — | Matrix 文字 AI，流式输出（编辑消息） |
@@ -156,7 +164,7 @@ python scripts/e2e_duplex_test.py --user test --password <密码> --gateway-toke
 
 1. 手机和服务器在同一局域网（当前服务器地址 `192.168.3.7`，**建议在路由器上做 DHCP 固定**）。
 2. App 首页右上角“私有通信网络”图标 → 点“使用测试账号（test）登录”，或输入自己的账号（服务器地址默认 `http://192.168.3.7:50000`，令牌服务默认 `http://192.168.3.7:50001`；打包时设了 `SYNNEU_SERVER_HOST` 则是那个地址）。
-3. 右下角按钮 → 和千问聊天；右上角电话图标 → 选择“标准语音”或“真全双工（实验）”后和语音助手通话。
+3. 右下角按钮 → 联系人：搜索用户，点名字聊天，点电话图标通话；右上角电话图标 → 选择“标准语音”或“真全双工（实验）”后和语音助手通话。
 4. 如果手机连不上，检查服务器防火墙是否放行 TCP 和 UDP 50000–50100：
    ```bash
    sudo ufw allow 50000:50100/tcp && sudo ufw allow 50000:50100/udp
@@ -204,7 +212,7 @@ servers/
 │   ├── e2e_agents.py       # agent 接口端到端测试
 │   ├── e2e_rooms.py        # 联调脚本共用：测试结束时删除测试建的房间
 │   └── agent.py            # 命令行使用各主机上的 agent
-├── rtc-auth/               # Matrix → LiveKit 令牌
+├── rtc-auth/               # Matrix → LiveKit 令牌；用户目录（ai-users.json：AI 的名称和说明）
 ├── speech/                 # 本地 STT/TTS（OpenAI 兼容）
 ├── duplex-ai/              # 真全双工：omni（模型服务 Dockerfile + 补丁）、agent（LiveKit 桥接）
 ├── bot/                    # AI 成员：qwen / claude / voice（容器）、ubuntu（本机 systemd）、mac（Mac mini 原生运行）

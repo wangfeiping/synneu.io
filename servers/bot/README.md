@@ -50,7 +50,8 @@ deploy/             部署脚本和说明
 2. 在 `model-gateway/config.yaml` 的 `clients` 里加一项，令牌放 `.env`；
 3. 创建 Matrix 账号（`scripts/create-users.sh`），把用户名加进各配置的 `other_bots`（默认值在 `core/settings.py`）；
 4. 要接听通话的，在配置里写 `voice.agent_name`，并加进 `docker-compose.yml` 里 rtc-auth 的 `VOICE_AGENTS`；
-5. 只聊天的在 `docker-compose.yml` 里仿照 `qwen-bot` 加一个服务，并在 `Dockerfile` 里复制它的配置；要操作本机的必须直接运行在那台机器上。
+5. 在 `rtc-auth/ai-users.json` 里写上名称和说明，App 的联系人里就会归到 AI；
+6. 只聊天的在 `docker-compose.yml` 里仿照 `qwen-bot` 加一个服务，并在 `Dockerfile` 里复制它的配置；要操作本机的必须直接运行在那台机器上。
 
 ## 测试
 

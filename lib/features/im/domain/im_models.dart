@@ -39,6 +39,47 @@ class ImSession {
       );
 }
 
+/// 联系人（服务器上的一个账号）
+class ImContact {
+  final String userId;
+  final String name;
+  final bool isAi;
+  final String about;
+
+  /// 能不能打电话：真人都可以，AI 要有语音端
+  final bool canCall;
+
+  const ImContact({required this.userId, required this.name, this.isAi = false, this.about = '', this.canCall = true});
+
+  String get localpart => userId.split(':').first.replaceFirst('@', '');
+
+  factory ImContact.fromJson(Map<String, dynamic> j) => ImContact(
+        userId: j['user_id'] as String,
+        name: j['name'] as String,
+        isAi: j['ai'] == true,
+        about: j['about'] as String? ?? '',
+        canCall: j['call'] == true,
+      );
+}
+
+/// 真人通话的联络事件（io.synneu.call），含义见 PersonCallService
+class ImCallEvent {
+  final String roomId;
+  final String sender;
+  final String callId;
+  final String action;
+  final bool busy;
+  final Duration age; // 服务器收到它之后过了多久
+  const ImCallEvent({
+    required this.roomId,
+    required this.sender,
+    required this.callId,
+    required this.action,
+    this.busy = false,
+    this.age = Duration.zero,
+  });
+}
+
 /// 服务器的局域网备用地址：默认地址（公网 IPv6）连不上时使用。
 class LanFallback {
   /// 只有登录的是这个地址时才启用

@@ -7,6 +7,7 @@ import '../data/matrix_service.dart';
 import '../domain/im_models.dart';
 import 'delete_conversation.dart';
 import 'im_provider.dart';
+import 'start_call.dart';
 import 'voice_call_page.dart';
 
 /// 私有通信网络首页：未登录显示登录表单，已登录显示会话列表。
@@ -143,7 +144,7 @@ class _RoomListView extends ConsumerWidget {
           IconButton(
             icon: const Icon(Icons.call_outlined),
             tooltip: '和语音助手通话',
-            onPressed: () => _callVoiceAssistant(context, ref),
+            onPressed: () => startCall(context, ref, mx.normalizeUserId('voice')),
           ),
           PopupMenuButton<String>(
             onSelected: (v) async {
@@ -189,7 +190,7 @@ class _RoomListView extends ConsumerWidget {
             ),
           Expanded(
             child: rooms.isEmpty && invites.isEmpty
-                ? _EmptyHint(onNew: () => _showNewChat(context, ref))
+                ? _EmptyHint(onNew: () => context.push('/im/contacts'))
                 : ListView(
                     children: [
                       for (final r in invites) _InviteTile(room: r, mx: mx),
@@ -200,129 +201,12 @@ class _RoomListView extends ConsumerWidget {
         ],
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: () => _showNewChat(context, ref),
-        tooltip: '新聊天',
-        child: const Icon(Icons.edit_outlined),
+        onPressed: () => context.push('/im/contacts'),
+        tooltip: '联系人',
+        child: const Icon(Icons.person_search_outlined),
       ),
     );
   }
-
-  Future<void> _callVoiceAssistant(BuildContext context, WidgetRef ref) async {
-    final mx = ref.read(matrixServiceProvider);
-    try {
-      // 通话记录写入与语音助手的私聊房间
-      final mode = await pickCallMode(context);
-      if (mode == null || !context.mounted) return;
-      await ensureBackgroundAllowed(context);
-      final roomId = await mx.openDirectChat(mx.normalizeUserId('voice'));
-      ref.read(voiceCallServiceProvider).start(mx.sessionForCall, roomId: roomId, mode: mode);
-      if (context.mounted) context.push('/im/call');
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('无法发起通话：$e')));
-      }
-    }
-  }
-
-  void _showNewChat(BuildContext context, WidgetRef ref) {
-    showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true, // 默认最高只到屏幕的 9/16，放不下全部联系人
-      useSafeArea: true,
-      builder: (ctx) => _NewChatSheet(parent: context),
-    );
-  }
-}
-
-class _NewChatSheet extends ConsumerWidget {
-  final BuildContext parent;
-  const _NewChatSheet({required this.parent});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final mx = ref.read(matrixServiceProvider);
-
-    Future<void> openDm(String user) async {
-      Navigator.pop(context);
-      try {
-        final roomId = await mx.openDirectChat(mx.normalizeUserId(user));
-        if (parent.mounted) parent.push('/im/room/${Uri.encodeComponent(roomId)}');
-      } catch (e) {
-        if (parent.mounted) {
-          ScaffoldMessenger.of(parent).showSnackBar(SnackBar(content: Text('创建失败：$e')));
-        }
-      }
-    }
-
-    return SafeArea(
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const ListTile(dense: true, title: Text('和 AI 聊天')),
-            for (final (id, name, desc) in aiContacts)
-              ListTile(
-                leading: CircleAvatar(child: Text(name.characters.first)),
-                title: Text(name),
-                subtitle: Text('@$id · $desc'),
-                onTap: () => openDm(id),
-              ),
-            const Divider(),
-            ListTile(
-              leading: const Icon(Icons.person_add_alt),
-              title: const Text('和某个用户私聊'),
-              onTap: () async {
-                final user = await _ask(context, '用户 ID', '例如 alice 或 @alice:synneu.io');
-                if (user != null && user.isNotEmpty) await openDm(user);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.group_add_outlined),
-              title: const Text('新建群组'),
-              subtitle: const Text('可以邀请多个人和多个 AI'),
-              onTap: () async {
-                final name = await _ask(context, '群组名称', '');
-                if (name == null || name.isEmpty) return;
-                if (!context.mounted) return;
-                final members = await _ask(context, '邀请成员（逗号分隔）', '例如 qwen, claude, alice');
-                if (!context.mounted) return;
-                Navigator.pop(context);
-                final ids = (members ?? '')
-                    .split(RegExp(r'[,，\s]+'))
-                    .where((s) => s.isNotEmpty)
-                    .map(mx.normalizeUserId)
-                    .toList();
-                try {
-                  final roomId = await mx.createGroup(name, ids);
-                  if (parent.mounted) parent.push('/im/room/${Uri.encodeComponent(roomId)}');
-                } catch (e) {
-                  if (parent.mounted) {
-                    ScaffoldMessenger.of(parent).showSnackBar(SnackBar(content: Text('创建失败：$e')));
-                  }
-                }
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-Future<String?> _ask(BuildContext context, String title, String hint) {
-  final ctrl = TextEditingController();
-  return showDialog<String>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(title),
-      content: TextField(controller: ctrl, autofocus: true, decoration: InputDecoration(hintText: hint)),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-        FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('确定')),
-      ],
-    ),
-  );
 }
 
 class _RoomTile extends ConsumerWidget {
@@ -393,7 +277,7 @@ class _EmptyHint extends StatelessWidget {
           const SizedBox(height: 12),
           const Text('还没有会话'),
           const SizedBox(height: 12),
-          FilledButton.icon(onPressed: onNew, icon: const Icon(Icons.smart_toy_outlined), label: const Text('和 AI 聊天')),
+          FilledButton.icon(onPressed: onNew, icon: const Icon(Icons.person_search_outlined), label: const Text('联系人')),
         ]),
       );
 }

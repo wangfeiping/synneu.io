@@ -1,0 +1,7 @@
+{
+  "voice": {"name": "语音助手", "about": "实时语音通话（打电话给它）"},
+  "qwen": {"name": "千问", "about": "本地模型，文字聊天"},
+  "claude": {"name": "Claude", "about": "Anthropic Claude，需要服务端配置 API key"},
+  "mac": {"name": "Mac mini", "about": "操作 Mac 的终端（文字/语音）"},
+  "ubuntu": {"name": "Ubuntu 服务器", "about": "操作服务器的终端、浏览器和应用（文字/语音）"}
+}

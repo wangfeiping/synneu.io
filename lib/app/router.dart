@@ -9,6 +9,7 @@ import '../features/openclaw/presentation/openclaw_home_page.dart';
 import '../features/openclaw/presentation/gateway_setup_page.dart';
 import '../features/openclaw/presentation/chat/chat_detail_page.dart';
 import '../features/openclaw/presentation/agent/agent_result_page.dart';
+import '../features/im/presentation/contacts_page.dart';
 import '../features/im/presentation/im_home_page.dart';
 import '../features/im/presentation/im_room_page.dart';
 import '../features/im/presentation/voice_call_page.dart';
@@ -83,6 +84,10 @@ final router = GoRouter(
       builder: (_, state) => ImRoomPage(
         roomId: Uri.decodeComponent(state.pathParameters['roomId']!),
       ),
+    ),
+    GoRoute(
+      path: '/im/contacts',
+      builder: (_, __) => const ContactsPage(),
     ),
     GoRoute(
       path: '/im/call',

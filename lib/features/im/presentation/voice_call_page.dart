@@ -136,10 +136,14 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
   Widget build(BuildContext context) {
     final call = ref.watch(voiceCallServiceProvider);
     final cs = Theme.of(context).colorScheme;
+    final person = call.personName;
 
     final (statusText, statusIcon) = switch (call.state) {
       _ when call.inCall && call.reconnecting => ('网络中断，正在重连…', Icons.sync_problem),
       CallState.connecting => ('正在连接…', Icons.sync),
+      CallState.waitingAgent when person != null => call.startedAt == null
+          ? ('等待对方接听…', Icons.ring_volume)
+          : ('对方网络中断，等待重连…', Icons.sync_problem),
       CallState.waitingAgent => ('等待语音助手加入…', Icons.hourglass_top),
       CallState.active => switch (call.agentState) {
           AgentState.listening => ('正在听你说', Icons.hearing),
@@ -151,7 +155,7 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
           AgentState.initializing => ('语音助手准备中…', Icons.hourglass_top),
           AgentState.unknown => ('已接通', Icons.call),
         },
-      CallState.ended => ('通话已结束', Icons.call_end),
+      CallState.ended => (call.endNote ?? '通话已结束', Icons.call_end),
       CallState.error => ('通话失败', Icons.error_outline),
       CallState.idle => ('', Icons.call),
     };
@@ -162,7 +166,7 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Text('语音通话 · ${call.mode.label}'),
+          title: Text(person == null ? '语音通话 · ${call.mode.label}' : '语音通话'),
           actions: [
             if (defaultTargetPlatform == TargetPlatform.android)
               IconButton(
@@ -182,7 +186,7 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
                 child: Icon(statusIcon, size: 44, color: cs.onPrimaryContainer),
               )),
               const SizedBox(height: 16),
-              Text('语音助手', style: Theme.of(context).textTheme.titleLarge),
+              Text(person ?? '语音助手', style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 4),
               Text(statusText, style: TextStyle(color: cs.onSurfaceVariant)),
               if (call.startedAt != null && call.inCall)
@@ -201,12 +205,12 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
                     ? Row(
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                         children: [
-                          _RoundButton(
+                          RoundCallButton(
                             icon: call.muted ? Icons.mic_off : Icons.mic,
                             label: call.muted ? '已静音' : '静音',
                             onTap: call.toggleMute,
                           ),
-                          _RoundButton(
+                          RoundCallButton(
                             icon: Icons.call_end,
                             label: '挂断',
                             color: Colors.red,
@@ -215,7 +219,7 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
                               if (context.mounted) context.pop();
                             },
                           ),
-                          _RoundButton(
+                          RoundCallButton(
                             icon: _routeIcon(call.route),
                             label: call.route.label,
                             onTap: () => _pickRoute(context, call),
@@ -308,12 +312,12 @@ class _Transcripts extends StatelessWidget {
   }
 }
 
-class _RoundButton extends StatelessWidget {
+class RoundCallButton extends StatelessWidget {
   final IconData icon;
   final String label;
   final VoidCallback onTap;
   final Color? color;
-  const _RoundButton({required this.icon, required this.label, required this.onTap, this.color});
+  const RoundCallButton({super.key, required this.icon, required this.label, required this.onTap, this.color});
 
   @override
   Widget build(BuildContext context) {

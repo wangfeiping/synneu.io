@@ -109,6 +109,7 @@ class CallService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PUBLIC) // 锁屏上接听后要能在锁屏上挂断
             .addAction(Notification.Action.Builder(null, "挂断", hangup).build())
         if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         return b.build()

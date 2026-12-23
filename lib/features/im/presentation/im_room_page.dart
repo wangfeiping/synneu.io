@@ -9,6 +9,7 @@ import '../data/matrix_service.dart';
 import '../domain/im_models.dart';
 import 'delete_conversation.dart';
 import 'im_provider.dart';
+import 'start_call.dart';
 import 'voice_call_page.dart';
 
 /// 聊天页面：消息时间线 + 输入框 + 语音通话入口。
@@ -68,6 +69,10 @@ class _ImRoomPageState extends ConsumerState<ImRoomPage> {
 
   Future<void> _call() async {
     final mx = ref.read(matrixServiceProvider);
+    final room = mx.primaryRoom(widget.roomId);
+    final peer = room == null ? null : mx.peerOf(room);
+    if (peer != null) return startCall(context, ref, peer, roomId: room!.roomId);
+    // 群组：语音助手加入
     final call = ref.read(voiceCallServiceProvider);
     if (!call.inCall) {
       final mode = await pickCallMode(context);
@@ -127,7 +132,7 @@ class _ImRoomPageState extends ConsumerState<ImRoomPage> {
           if (isGroup) Text('${room.members.length} 位成员', style: Theme.of(context).textTheme.bodySmall),
         ]),
         actions: [
-          IconButton(icon: const Icon(Icons.call_outlined), tooltip: '语音通话（语音助手会加入）', onPressed: _call),
+          IconButton(icon: const Icon(Icons.call_outlined), tooltip: isGroup ? '语音通话（语音助手会加入）' : '语音通话', onPressed: _call),
           PopupMenuButton<String>(
             onSelected: (v) async {
               if (v == 'invite') await _inviteMember();

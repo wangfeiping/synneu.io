@@ -1,7 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/connection_keeper.dart';
+import '../data/contacts_service.dart';
 import '../data/matrix_service.dart';
+import '../data/person_call_service.dart';
 import '../data/voice_call_service.dart';
 import '../domain/im_models.dart';
 
@@ -22,6 +24,14 @@ final voiceCallServiceProvider = ChangeNotifierProvider<VoiceCallService>((ref) 
   final svc = VoiceCallService();
   return svc;
 });
+
+/// 真人之间的通话：呼叫、来电响铃
+final personCallServiceProvider = ChangeNotifierProvider<PersonCallService>(
+    (ref) => PersonCallService(ref.read(matrixServiceProvider), ref.read(voiceCallServiceProvider)));
+
+/// 联系人（服务器上的用户名单）
+final contactsServiceProvider =
+    Provider<ContactsService>((ref) => ContactsService(ref.read(matrixServiceProvider).sessionForCall));
 
 /// 服务器默认地址：打包时由 servers/scripts/build-apk.sh 根据环境变量 SYNNEU_SERVER_HOST 注入
 /// （IPv4、IPv6 或域名），未注入时用局域网地址。登录页可以手动修改。
@@ -44,12 +54,3 @@ const _lanFallback = _lanHomeserver == '' || _identityKey == ''
 /// 未注入时登录页不显示“使用测试账号”。
 const testUser = String.fromEnvironment('SYNNEU_TEST_USER');
 const testPassword = String.fromEnvironment('SYNNEU_TEST_PASSWORD');
-
-/// 内置的 AI 联系人（localpart → 显示名、说明）
-const aiContacts = [
-  ('qwen', '千问', '本地 Ollama 模型，文字聊天'),
-  ('claude', 'Claude', 'Anthropic Claude，需要服务端配置 API key'),
-  ('voice', '语音助手', '实时语音通话（打电话给它）'),
-  ('mac', 'Mac mini', '操作 Mac 的终端和应用（文字/语音）'),
-  ('ubuntu', 'Ubuntu 服务器', '操作服务器的终端、浏览器和应用（文字/语音）'),
-];

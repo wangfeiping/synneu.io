@@ -25,6 +25,7 @@ if [[ ! -f .env ]]; then
       -e "s/^UBUNTU_BOT_PASSWORD=.*/UBUNTU_BOT_PASSWORD=$(rand 24)/" \
       -e "s/^TEST_PASSWORD=.*/TEST_PASSWORD=$(rand 12)/" \
       -e "s/^SERVER_IDENTITY_KEY=.*/SERVER_IDENTITY_KEY=$(rand 40)/" \
+      -e "s/^DIRECTORY_DB_PASSWORD=.*/DIRECTORY_DB_PASSWORD=$(rand)/" \
       -e "s/^MODEL_GATEWAY_TOKEN=.*/MODEL_GATEWAY_TOKEN=$(rand 40)/" \
       $(for n in QWEN CLAUDE VOICE DUPLEX UBUNTU PERSONAL; do echo "-e s/^GATEWAY_TOKEN_$n=.*/GATEWAY_TOKEN_$n=$(rand 40)/"; done) \
       .env.example > .env
@@ -42,6 +43,7 @@ add_var CLAUDE_TOKENS_PER_DAY 500000
 add_var TEST_USER test
 add_var SERVER_IDENTITY_KEY "$(rand 40)"
 add_var TEST_PASSWORD "$(rand 12)"
+add_var DIRECTORY_DB_PASSWORD "$(rand)"
 
 set -a; source .env; set +a
 mkdir -p data/synapse data/postgres data/models data/qwen-bot data/claude-bot data/voice-agent data/duplex-agent data/model-gateway

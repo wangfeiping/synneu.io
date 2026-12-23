@@ -7,6 +7,8 @@ import 'package:git2dart/git2dart.dart';
 import 'package:path_provider/path_provider.dart';
 import 'app/router.dart';
 import 'app/theme.dart';
+import 'features/im/presentation/im_provider.dart';
+import 'features/im/presentation/incoming_call_page.dart';
 import 'features/tts/data/tts_foreground_service.dart';
 
 class _ErrorLogger extends ProviderObserver {
@@ -55,17 +57,45 @@ void _setenv(String key, String value) {
   });
 }
 
-class SynneuApp extends StatelessWidget {
+class SynneuApp extends ConsumerStatefulWidget {
   const SynneuApp({super.key});
+  @override
+  ConsumerState<SynneuApp> createState() => _SynneuAppState();
+}
+
+class _SynneuAppState extends ConsumerState<SynneuApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this); // 比 Router 先注册，才能先处理返回键
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// 响铃时返回键不作用于下面的页面
+  @override
+  Future<bool> didPopRoute() async => ref.read(personCallServiceProvider).incoming != null;
 
   @override
   Widget build(BuildContext context) {
+    // 打开 App 就连接私有网络（登录过的话），在任何页面都能接到来电
+    ref.watch(connectionKeeperProvider.select((_) => 0));
+    ref.listen(personCallServiceProvider.select((s) => s.answered), (_, id) {
+      if (id != null && router.routerDelegate.currentConfiguration.last.matchedLocation != '/im/call') {
+        router.push('/im/call');
+      }
+    });
     return MaterialApp.router(
       title: 'Synneu',
       theme: lightTheme,
       darkTheme: darkTheme,
       themeMode: ThemeMode.system,
       routerConfig: router,
+      builder: (_, child) => IncomingCallLayer(child: child!),
       debugShowCheckedModeBanner: false,
     );
   }

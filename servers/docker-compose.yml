@@ -67,11 +67,31 @@ services:
       - ./livekit/livekit.yaml:/etc/livekit.yaml:ro
 
   # Matrix 账号 → LiveKit 令牌（并通过令牌派发语音 AI 进房间）
+  # 建立用户目录用的只读数据库账号（执行一次就退出；要等 Synapse 建好表）
+  directory-role:
+    image: postgres:17-alpine
+    depends_on:
+      synapse:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: synapse
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: synapse
+      DIRECTORY_DB_PASSWORD: ${DIRECTORY_DB_PASSWORD}
+    volumes:
+      - ./rtc-auth/directory-role.sql:/role.sql:ro
+    entrypoint: ["/bin/sh", "-c", 'exec psql -q -v ON_ERROR_STOP=1 -v pw="$$DIRECTORY_DB_PASSWORD" -f /role.sql']
+
   rtc-auth:
     build: ./rtc-auth
     restart: unless-stopped
-    depends_on: [synapse]
+    depends_on:
+      directory-role:
+        condition: service_completed_successfully
     environment:
+      # 用户目录（/v1/users）
+      DIRECTORY_DB: postgresql://directory:${DIRECTORY_DB_PASSWORD}@postgres/synapse
       HOMESERVER_URL: http://synapse:8008
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}

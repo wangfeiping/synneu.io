@@ -47,12 +47,16 @@ class MatrixService extends ChangeNotifier {
   // 正在打开的私聊：连点两次也只建一个房间
   final Map<String, Future<String>> _opening = {};
   final Set<String> _autoJoining = {};
+  final _callEvents = StreamController<ImCallEvent>.broadcast(sync: true);
   String? _since;
   http.Client? _syncClient;
   int _syncGeneration = 0;
   int _txn = DateTime.now().millisecondsSinceEpoch;
 
   ImSession? get session => _session;
+
+  /// 真人通话的呼叫、接听、挂断等（收到的和自己发出的）
+  Stream<ImCallEvent> get callEvents => _callEvents.stream;
 
   /// 地址换成当前可用线路的会话
   ImSession? get activeSession => _withLan(_onLan);
@@ -364,7 +368,7 @@ class MatrixService extends ChangeNotifier {
           _state = ImConnState.online;
           _error = null;
         }
-        _joinKnownPeers();
+        _joinDirectInvites();
         notifyListeners();
         backoff = 1;
       } catch (e) {
@@ -414,6 +418,7 @@ class MatrixService extends ChangeNotifier {
         final ev = e as Map<String, dynamic>;
         if (ev.containsKey('state_key')) _applyState(r, ev);
         _applyTimelineEvent(r, ev, append: true);
+        if (ev['type'] == _callEventType) _emitCallEvent(r, ev);
       }
     });
 
@@ -422,6 +427,34 @@ class MatrixService extends ChangeNotifier {
       _left.remove(roomId);
     });
   }
+
+  static const _callEventType = 'io.synneu.call';
+
+  void _emitCallEvent(ImRoom r, Map<String, dynamic> e) {
+    final c = e['content'] as Map<String, dynamic>? ?? {};
+    final id = c['call_id'], action = c['action'];
+    if (id is! String || action is! String) return;
+    // 优先用服务器算好的时长：手机时间可能不准
+    final age = (e['unsigned'] as Map?)?['age'] as int? ??
+        DateTime.now().millisecondsSinceEpoch - ((e['origin_server_ts'] as int?) ?? 0);
+    _callEvents.add(ImCallEvent(
+      roomId: r.roomId,
+      sender: e['sender'] as String,
+      callId: id,
+      action: action,
+      busy: c['busy'] == true,
+      age: Duration(milliseconds: age),
+    ));
+  }
+
+  Future<void> sendCallEvent(String roomId, String callId, String action, {bool busy = false}) =>
+      _put('/_matrix/client/v3/rooms/${_enc(roomId)}/send/$_callEventType/syn${_txn++}',
+          {'call_id': callId, 'action': action, if (busy) 'busy': true});
+
+  /// 系统说明类消息（通话记录）
+  Future<void> sendNotice(String roomId, String text) =>
+      _put('/_matrix/client/v3/rooms/${_enc(roomId)}/send/m.room.message/syn${_txn++}',
+          {'msgtype': 'm.notice', 'body': text});
 
   void _applyState(ImRoom r, Map<String, dynamic> e) {
     final content = e['content'] as Map<String, dynamic>? ?? {};
@@ -617,12 +650,10 @@ class MatrixService extends ChangeNotifier {
     }
   }
 
-  /// 已有会话的人又发来私聊邀请（例如对方删除后重新发起）：自动加入，并入原来的会话
-  void _joinKnownPeers() {
+  /// 有人发起私聊或来电：自动加入。测试阶段不需要加好友；以后要加好友时在这里拦
+  void _joinDirectInvites() {
     for (final r in _rooms.values.toList()) {
-      final from = r.inviter;
-      if (!r.invited || !r.invitedAsDirect || from == null) continue;
-      if (_roomsWith(from).isEmpty || !_autoJoining.add(r.roomId)) continue;
+      if (!r.invited || !r.invitedAsDirect || !_autoJoining.add(r.roomId)) continue;
       join(r.roomId).catchError((_) {}).whenComplete(() {
         _autoJoining.remove(r.roomId); // 失败时仍显示为普通邀请
         notifyListeners();
@@ -774,6 +805,7 @@ class MatrixService extends ChangeNotifier {
   @override
   void dispose() {
     _stopSync();
+    _callEvents.close();
     super.dispose();
   }
 }

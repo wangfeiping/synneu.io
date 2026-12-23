@@ -72,6 +72,10 @@ class VoiceCallService extends ChangeNotifier {
   Future<ImSession?> Function()? _endpoint;
   Uri? _livekitUrl;
   bool _withAgent = true;
+  String? _personName; // 打给真人时对方的名字；和 AI 通话时为 null
+  bool _remoteJoined = false;
+  Timer? _peerGone;
+  String? _endNote;
   bool _reconnecting = false;
   bool _rejoining = false;
   Timer? _takeOver;
@@ -93,6 +97,15 @@ class VoiceCallService extends ChangeNotifier {
   AgentState get agentState => _agentState;
   String? get error => _error;
   String? get matrixRoomId => _roomId;
+
+  /// 对方的名字；和 AI 通话时为 null
+  String? get personName => _personName;
+
+  /// 对方（AI 或真人）进来过
+  bool get remoteJoined => _remoteJoined;
+
+  /// 通话结束的原因，例如“对方没有接听”
+  String? get endNote => _endNote;
 
   /// 这通电话的唯一 ID：断线重连时不变，凭它回到同一个 AI；重新拨打会换新的
   String? get callId => _callId;
@@ -118,14 +131,20 @@ class VoiceCallService extends ChangeNotifier {
 
   /// 发起通话。[endpoint] 返回当前可用的服务器地址和登录凭据，重连时会再次调用；
   /// [roomId] 为 Matrix 房间 ID，通话文字记录会写回该房间。
-  Future<void> start(Future<ImSession?> Function() endpoint, {String? roomId, bool withAgent = true, CallMode mode = CallMode.standard}) async {
+  /// 打给真人时传 [personName] 和双方共用的 [callId]，见 PersonCallService。
+  Future<void> start(Future<ImSession?> Function() endpoint,
+      {String? roomId, bool withAgent = true, CallMode mode = CallMode.standard, String? personName, String? callId}) async {
     if (inCall) return;
     final gen = ++_callGen;
     _endpoint = endpoint;
     _withAgent = withAgent;
     _mode = mode;
     _roomId = roomId;
-    _callId = _newCallId();
+    _callId = callId ?? newCallId();
+    _personName = personName;
+    _remoteJoined = false;
+    _endNote = null;
+    _startedAt = null;
     _error = null;
     _transcripts.clear();
     _agentState = AgentState.unknown;
@@ -152,7 +171,7 @@ class VoiceCallService extends ChangeNotifier {
         } catch (_) {}
         try {
           await _routeChannel.invokeMethod('startCallService', {
-            'title': '语音通话中 · ${mode.label}',
+            'title': personName == null ? '语音通话中 · ${mode.label}' : '和$personName语音通话中',
             'text': '锁屏后通话继续；点按返回',
           });
         } catch (e) {
@@ -167,8 +186,8 @@ class VoiceCallService extends ChangeNotifier {
       if (!_nativeRoutes) {
         _deviceSub = Hardware.instance.onDeviceChange.stream.listen((_) => _refreshRoutes(autoSelect: true));
       }
-      _startedAt = DateTime.now();
-      _setState(withAgent && agentIdentity == null ? CallState.waitingAgent : CallState.active);
+      if (personName == null) _startedAt = DateTime.now(); // 真人从对方接听时开始计时
+      _setState(_waitingRemote ? CallState.waitingAgent : CallState.active);
     } catch (e) {
       if (gen != _callGen) return;
       _error = MatrixService.describeError(e);
@@ -217,7 +236,9 @@ class VoiceCallService extends ChangeNotifier {
     }
   }
 
-  static String _newCallId() {
+  bool get _waitingRemote => (_withAgent || _personName != null) && agentIdentity == null;
+
+  static String newCallId() {
     final r = Random.secure();
     return List.generate(16, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
   }
@@ -230,7 +251,7 @@ class VoiceCallService extends ChangeNotifier {
             'Authorization': 'Bearer ${ep.accessToken}',
             'Content-Type': 'application/json',
           },
-          body: jsonEncode({'room_id': _roomId, 'call_id': _callId, 'agent': _withAgent, 'mode': _mode.name}),
+          body: jsonEncode({'room_id': _roomId, 'call_id': _callId, 'agent': _withAgent, 'mode': _mode.name, if (_personName != null) 'person': true}),
         )
         .timeout(const Duration(seconds: 15));
     if (res.statusCode != 200) {
@@ -321,7 +342,7 @@ class VoiceCallService extends ChangeNotifier {
         await _join(gen);
         if (gen != _callGen) return;
         _reconnecting = false;
-        _setState(_withAgent && agentIdentity == null ? CallState.waitingAgent : CallState.active);
+        _setState(_waitingRemote ? CallState.waitingAgent : CallState.active);
         return;
       } catch (e) {
         debugPrint('rejoin: $e');
@@ -346,6 +367,12 @@ class VoiceCallService extends ChangeNotifier {
         if (e.participant.identity == agentIdentity) {
           _agentState = AgentState.unknown;
           agentIdentity = null;
+          if (_personName != null && inCall) {
+            // 正常挂断会收到通知；没收到就是对方断网了，等到对方放弃重连为止
+            _state = CallState.waitingAgent;
+            _peerGone?.cancel();
+            _peerGone = Timer(_rejoinLimit + const Duration(seconds: 20), () => hangUp(note: '对方网络中断，通话已结束'));
+          }
           notifyListeners();
         }
       })
@@ -374,8 +401,11 @@ class VoiceCallService extends ChangeNotifier {
   }
 
   void _onRemote(RemoteParticipant p) {
-    if (p.kind == ParticipantKind.AGENT || p.attributes.containsKey('lk.agent.state')) {
+    if (_personName != null || p.kind == ParticipantKind.AGENT || p.attributes.containsKey('lk.agent.state')) {
       agentIdentity = p.identity;
+      _remoteJoined = true;
+      _peerGone?.cancel();
+      if (_personName != null) _startedAt ??= DateTime.now();
       if (_state == CallState.waitingAgent) _state = CallState.active;
       _readAgentState(p);
     }
@@ -508,8 +538,10 @@ class VoiceCallService extends ChangeNotifier {
   /// 刷新设备列表（打开选择菜单前调用）
   Future<void> refreshRoutes() => _refreshRoutes();
 
-  Future<void> hangUp() async {
+  Future<void> hangUp({String? note}) async {
+    if (!inCall) return;
     _callGen++;
+    _endNote = note;
     await _cleanup();
     _setState(CallState.ended);
   }
@@ -532,6 +564,8 @@ class VoiceCallService extends ChangeNotifier {
     _rejoining = false;
     _takeOver?.cancel();
     _takeOver = null;
+    _peerGone?.cancel();
+    _peerGone = null;
     await _deviceSub?.cancel();
     _deviceSub = null;
     if (_nativeRoutes) {

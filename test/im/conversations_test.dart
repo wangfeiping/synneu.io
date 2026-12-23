@@ -8,7 +8,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:synneu_io/features/im/data/contacts_service.dart';
 import 'package:synneu_io/features/im/data/matrix_service.dart';
+import 'package:synneu_io/features/im/domain/im_models.dart';
+import 'package:synneu_io/features/im/presentation/contacts_page.dart';
 import 'package:synneu_io/features/im/presentation/im_home_page.dart';
 import 'package:synneu_io/features/im/presentation/im_provider.dart';
 
@@ -158,7 +161,8 @@ void main() {
           },
         });
         await settle();
-        expect(mx.invites.single.roomId, '!stranger'); // 没有会话的人仍需手动同意
+        expect(hs.writes, ['POST /join/!stranger']); // 测试阶段不需要加好友，私聊邀请自动接受
+        hs.calls.clear();
         await mx.sendText('!a', 'hi');
         expect(hs.writes.first, 'POST /rooms/!a/invite');
         hs.push({
@@ -168,9 +172,6 @@ void main() {
         });
         await settle();
         expect(hs.writes.last, 'POST /join/!b');
-        // 陌生人的邀请：主动打开和 ta 的私聊时直接加入，不新建
-        expect(await mx.openDirectChat(qwen), '!stranger');
-        expect(hs.writes, isNot(contains('POST /createRoom')));
       }));
 
   testWidgets('列表中长按、左滑删除，取消则保留', (tester) => http.runWithClient(() async {
@@ -203,21 +204,46 @@ void main() {
     expect(find.text('qwen'), findsOneWidget);
   }, () => MockClient((r) => hs.handle(r))));
 
-  testWidgets('新建会话面板在小屏幕上也能看到全部联系人和操作', (tester) => http.runWithClient(() async {
+  testWidgets('联系人来自服务器：可搜索，能通话的才有电话图标，失败可重试', (tester) async {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.runAsync(() => withServer(() async => settle()));
-    await tester.pumpWidget(ProviderScope(
-      overrides: [matrixServiceProvider.overrideWith((ref) => mx)],
-      child: const MaterialApp(home: ImHomePage()),
-    ));
-    await tester.tap(find.byType(FloatingActionButton));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('@ubuntu'), findsOneWidget);
-    await tester.ensureVisible(find.text('新建群组'));
-    await tester.pumpAndSettle();
-    expect(find.text('新建群组').hitTestable(), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  }, () => MockClient((r) => hs.handle(r))));
+    var down = true;
+    final queries = <String>[];
+    const all = [
+      {'user_id': '@qwen:x', 'name': '千问', 'ai': true, 'about': '文字聊天', 'call': false},
+      {'user_id': '@alice:x', 'name': 'Alice', 'ai': false, 'about': '', 'call': true},
+    ];
+    await http.runWithClient(() async {
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          contactsServiceProvider.overrideWithValue(ContactsService(() async => const ImSession(
+              homeserver: 'http://x', rtcAuthUrl: 'http://x', userId: me, accessToken: 't', deviceId: 'd'))),
+        ],
+        child: const MaterialApp(home: ContactsPage()),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('联系人加载失败'), findsOneWidget);
+      down = false;
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('联系人加载失败'), findsNothing);
+      expect(find.text('千问'), findsOneWidget);
+      expect(find.byTooltip('和Alice通话'), findsOneWidget);
+      expect(find.byTooltip('和千问通话'), findsNothing);
+      await tester.enterText(find.byType(TextField), 'ali');
+      await tester.pumpAndSettle(const Duration(milliseconds: 300));
+      expect(queries.last, 'ali');
+      expect(find.text('Alice'), findsOneWidget);
+      expect(find.text('千问'), findsNothing);
+      expect(tester.takeException(), isNull);
+    }, () => MockClient((r) async {
+          if (down) return http.Response('{"detail":"unavailable"}', 503);
+          expect(r.headers['Authorization'], 'Bearer t');
+          final q = r.url.queryParameters['q']!;
+          queries.add(q);
+          return http.Response.bytes(
+              utf8.encode(jsonEncode([for (final c in all) if ('$c'.toLowerCase().contains(q)) c])), 200);
+        }));
+  });
 }

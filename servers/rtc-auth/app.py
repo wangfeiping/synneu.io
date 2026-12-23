@@ -6,8 +6,11 @@
   - LiveKit identity = Matrix 用户 ID（如 @me:synneu.io）：文字和语音共用一套账号
   - 每通电话对应一个 LiveKit 房间：App 每次拨打生成唯一的 call_id，断线重连时带同一个，回到同一个房间和同一个 AI；
     没带 call_id 时每个 Matrix 房间对应一个 LiveKit 房间
+  - person=true 是打给真人：不派发 AI，双方带同一个 call_id（由 Matrix 消息 io.synneu.call 告诉对方）进同一个房间
   - agent=true 时在令牌里写入 RoomAgentDispatch：房间创建时 LiveKit 自动把语音 AI 派发进来
   - mode=duplex（真全双工）时不走 agent 派发，而是通知 duplex-agent 加入房间（端到端语音模型，单路）
+
+另外提供用户目录 /v1/users：App 的联系人列表和搜索。名单就是 homeserver 上的账号，AI 的说明写在 ai-users.json。
 
 作用和 Element 的 lk-jwt-service 相同。没有用它，是因为 lk-jwt-service 通过联邦 API
 按 server_name 校验 OpenID，而这里关闭了联邦，域名也还没有解析到本机。
@@ -19,8 +22,11 @@ import hmac
 import json
 import logging
 import os
+import time
+from pathlib import Path
 from urllib.parse import quote
 
+import asyncpg
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -52,6 +58,10 @@ DUPLEX_JOIN_SECRET = os.environ.get("DUPLEX_JOIN_SECRET") or LK_SECRET
 DUPLEX_MATRIX_USER = os.environ.get("DUPLEX_MATRIX_USER") or VOICE_AGENTS.get(DEFAULT_AGENT, "")
 # App 换用局域网地址前核对服务器身份用的密钥（打包时写进 App）；为空则不提供
 IDENTITY_KEY = os.environ.get("SERVER_IDENTITY_KEY", "")
+# 用户目录：只读数据库账号（directory-role.sql），以及哪些账号是 AI
+DIRECTORY_DB = os.environ.get("DIRECTORY_DB", "")
+AI_USERS: dict[str, dict] = json.loads((Path(__file__).parent / "ai-users.json").read_text())
+DIRECTORY_CACHE_SECONDS = 5
 TOKEN_TTL = datetime.timedelta(hours=6)
 
 app = FastAPI(title="synneu rtc-auth")
@@ -63,6 +73,7 @@ class TokenRequest(BaseModel):
     room_id: str | None = None   # Matrix 房间 ID；为空则使用用户自己的私人语音房间
     call_id: str | None = Field(None, pattern="^[0-9a-f]{32}$")  # 这通电话的唯一 ID，重连时不变
     agent: bool = True           # 是否派发语音 AI 进房间
+    person: bool = False         # 打给真人：不派发 AI，必须带 room_id 和 call_id
     agent_name: str | None = None  # 指定语音 AI；为空则按房间成员自动选择（有 @mac 就派 mac-ai）
     mode: Literal["standard", "duplex"] = "standard"  # standard：识别→LLM→合成；duplex：端到端真全双工
 
@@ -111,8 +122,8 @@ async def identity(nonce: str = Query(pattern="^[0-9a-f]{32}$")):
     return {"proof": hmac.new(IDENTITY_KEY.encode(), f"synneu-identity:{nonce}".encode(), hashlib.sha256).hexdigest()}
 
 
-@app.post("/v1/voice/token", response_model=TokenResponse)
-async def voice_token(req: TokenRequest, authorization: str = Header(""), host: str = Header("")):
+async def _authenticate(authorization: str) -> tuple[str, str]:
+    """校验 Matrix access token，返回 (token, 用户 ID)。"""
     if not authorization.lower().startswith("bearer "):
         raise HTTPException(401, "missing Matrix access token")
     mx_token = authorization[7:].strip()
@@ -120,8 +131,77 @@ async def voice_token(req: TokenRequest, authorization: str = Header(""), host: 
     r = await _mx_get("/_matrix/client/v3/account/whoami", mx_token)
     if r.status_code != 200:
         raise HTTPException(401, "invalid Matrix access token")
-    user_id = r.json()["user_id"]
+    return mx_token, r.json()["user_id"]
 
+
+# ── 用户目录 ─────────────────────────────────────────────────────────
+
+class User(BaseModel):
+    user_id: str
+    name: str
+    ai: bool
+    about: str = ""
+    call: bool   # 能不能打电话：真人都可以，AI 要有语音端
+
+
+_directory: tuple[float, list[User]] = (0.0, [])
+
+
+async def _users() -> list[User]:
+    """全部可用账号：AI 在前，其余按名称排序。"""
+    global _directory
+    if time.monotonic() - _directory[0] < DIRECTORY_CACHE_SECONDS and _directory[1]:
+        return _directory[1]
+    if not DIRECTORY_DB:
+        raise HTTPException(503, "用户目录未启用（DIRECTORY_DB 未设置，先运行 scripts/init.sh）")
+    try:
+        db = await asyncpg.connect(DIRECTORY_DB, timeout=5)
+        try:
+            rows = await db.fetch(
+                "SELECT u.name AS user_id, p.displayname FROM users u LEFT JOIN profiles p ON p.full_user_id = u.name "
+                "WHERE u.deactivated = 0 AND u.is_guest = 0 AND NOT u.locked AND NOT u.suspended", timeout=5)
+        finally:
+            await db.close()
+    except (OSError, asyncpg.PostgresError, TimeoutError) as e:
+        log.error("directory: %r", e)
+        raise HTTPException(503, "用户目录暂时不可用") from e
+    callable_ai = set(VOICE_AGENTS.values())
+    order = list(AI_USERS)
+    out = []
+    for row in rows:
+        uid = row["user_id"]
+        local = uid[1:].split(":", 1)[0]
+        ai = AI_USERS.get(local)
+        name = row["displayname"] or local
+        if ai and name == local:
+            name = ai["name"]  # AI 没有设置过显示名
+        out.append(User(user_id=uid, name=name, ai=ai is not None, about=ai["about"] if ai else "",
+                        call=ai is None or uid in callable_ai))
+    out.sort(key=lambda u: (0, order.index(u.user_id[1:].split(":", 1)[0]), "") if u.ai else (1, 0, u.name.lower()))
+    _directory = (time.monotonic(), out)
+    return out
+
+
+@app.get("/v1/users", response_model=list[User])
+async def users(q: str = Query("", max_length=100), limit: int = Query(100, ge=1, le=500), authorization: str = Header("")):
+    """联系人列表；q 按用户 ID、名称、说明搜索（多个词都要匹配）。测试阶段所有账号互相可见，可以直接聊天和通话。"""
+    _, me = await _authenticate(authorization)
+    words = q.lower().split()
+    found = [u for u in await _users() if u.user_id != me
+             and all(w in f"{u.user_id} {u.name} {u.about}".lower() for w in words)]
+    return found[:limit]
+
+
+# ── 通话令牌 ─────────────────────────────────────────────────────────
+
+@app.post("/v1/voice/token", response_model=TokenResponse)
+async def voice_token(req: TokenRequest, authorization: str = Header(""), host: str = Header("")):
+    mx_token, user_id = await _authenticate(authorization)
+
+    if req.person:
+        if not (req.room_id and req.call_id):
+            raise HTTPException(422, "person call requires room_id and call_id")
+        req.agent, req.agent_name, req.mode = False, None, "standard"
     duplex = req.mode == "duplex"
     if duplex and not DUPLEX_AGENT_URL:
         raise HTTPException(503, "真全双工模式未启用（服务端需要 docker compose --profile duplex up -d）")
@@ -162,7 +242,10 @@ async def voice_token(req: TokenRequest, authorization: str = Header(""), host: 
     else:
         room = _room_name("me", user_id)
 
-    if req.call_id:
+    if req.person:
+        # 双方是同一个 Matrix 房间的成员（上面已核对），带同一个 call_id，进同一个通话房间
+        room = _room_name("person", f"{req.room_id}|{req.call_id}")
+    elif req.call_id:
         # 带上用户 ID 一起算：别人拿到 call_id 也进不了这通电话
         room = _room_name("call", f"{room}|{user_id}|{req.call_id}")
 
