@@ -82,6 +82,12 @@ class Local:
                 return "用户没有批准这个操作，没有执行。不要再尝试。"
         await s.emit("tool.started", id=cid, action=action)
         r = await asyncio.to_thread(tools.execute, name, args, who=s.who, via="agent·local", approved=approved)
+        while r.confirm_next:   # 只定位了要点的位置：把截图发给用户，确认后才点击
+            await s.image(r.image_png)
+            if await s.ask(tools.describe_action(name, args)) is not True:
+                r = tools.ToolResult("用户没有批准这个操作，没有执行。不要再尝试。")
+                break
+            r = await asyncio.to_thread(tools.execute, name, args, who=s.who, via="agent·local", approved=True)
         await s.emit("tool.finished", id=cid, action=action, status="completed", output=_short(r.text))
         return r.text
 

@@ -14,10 +14,11 @@
 main.py             启动文字端（BOT_PROFILE 指定配置）；语音端是 python -m voice.agent start
 core/               配置、Matrix、网关调用、主循环和聊天
 policy/             shell：命令风险判断（safe 直接执行 / confirm 要确认 / deny 拒绝）；audit：审计日志
-tools/              工具：common（登记、判断、执行）、macos、linux、display、screen_capture（连续采集屏幕）、desktop（@ubuntu 的浏览器和应用）
+tools/              工具：common（登记、判断、执行）、macos、linux、display、screen_capture（连续采集屏幕）、desktop（@ubuntu 的浏览器和应用）、
+                    pointer（鼠标，两个 bot 共用）、locate（看截图找位置）
 desktop/            @ubuntu 的虚拟桌面服务（单独的系统用户运行）
-agents/             操作本机：host_operator（工具循环和确认）、ZeroClaw、Claude Code；connector / runners：把本机 agent 提供给网关
-voice/              语音端（LiveKit Agents）：agent（通话流程，所有配置共用）、operator_agents（通话中操作本机）、screen_share（通话中看屏幕，仅 @mac）
+agents/             操作本机：host_operator（工具循环和确认）、ZeroClaw、desktop_mcp（给 ZeroClaw 用的鼠标和截图工具）、Claude Code；connector / runners：把本机 agent 提供给网关
+voice/              语音端（LiveKit Agents）：agent（通话流程，所有配置共用）、operator_agents（通话中操作本机）、screen_share（通话中看屏幕）
 profiles/           各 bot 的配置
 deploy/             部署脚本和说明
 ```
@@ -34,6 +35,9 @@ deploy/             部署脚本和说明
   - 标为 `high` 的操作（如 @ubuntu 的命令）只接受文字确认。
 - 用户写明命令时（“在终端执行：…”）按原样执行，不经过模型。
 - 经网关 `/v1/agents` 来的请求同样要你在聊天里确认，而且必须带编号（「确认 7K2M」），避免和聊天里的其他确认混淆。
+- **鼠标点击和拖动每次都要确认**，移动和滚动不用。AI 只说要点什么，程序用聊天模型看截图找到位置，先把鼠标移过去，把画了红圈的截图发给你，你确认后才点。
+  - 模型可能找错位置：确认前请看清红圈。很小的字、没有文字的图标容易错（实测 1280×800 的网页约九成准，1920×1080 的小字明显更差）。
+  - 点击前会核对那个位置的画面；变了就不点，重新找、重新确认。一次确认只点一次，5 分钟内有效。
 - ZeroClaw 会截断长命令，这时确认提示会注明看不到后半段。
 - 「停」中断本房间正在执行的命令，连同它的子进程。
 - 每个操作都写审计日志（`STATE_DIR/audit.jsonl`，Linux 上另写系统日志）。命令拿不到 bot 自己的密码和令牌。

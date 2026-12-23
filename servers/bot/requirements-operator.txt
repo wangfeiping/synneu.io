@@ -1,4 +1,6 @@
 -r requirements-voice.txt
+# 鼠标操作：处理截图（tools/pointer.py、locate.py）
+pillow==13.0.0
 # 显示器检测与虚拟显示器（tools/display.py，仅 macOS）
 pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
 pyobjc-framework-libdispatch==13.1; sys_platform == "darwin"

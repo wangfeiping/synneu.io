@@ -115,6 +115,9 @@ class LocalAgent(Agent):
         if result.image_png and self.poster:
             await self.poster.image(result.image_png)
         log.info("tool %s %s → %s", name, args, result.text[:200])
+        if result.confirm_next:   # 只定位了，还没有点击：接着请用户确认
+            self.pending, self.pending_at = (name, args), time.time()
+            return f"还没有执行，需要用户确认：{tools.describe_action(name, args)}。请向用户复述并询问是否确认。"
         return result.text
 
     @function_tool

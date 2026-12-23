@@ -25,7 +25,7 @@ from agents.zeroclaw import Permission, SessionStore, ToolCall, TurnHandlers, Ze
 from agents.zeroclaw_bridge import STOP_RE, USE_ZEROCLAW, console, permission_action, tool_action
 from core import gateway
 from core.bot import is_dm, mx, recent_messages, visible_body
-from core.settings import AGENTS, CLAUDE_CODE, MX_USER, ALLOWED_USERS, STATE_DIR, SYSTEM_PROMPT
+from core.settings import AGENTS, CLAUDE_CODE, MX_USER, ALLOWED_USERS, STATE_DIR, SYSTEM_PROMPT, TOOLS
 from policy import audit
 
 log = logging.getLogger("bot.operator")
@@ -188,7 +188,7 @@ async def zc_run(room_id: str, turn: ZcTurn, sender: str, body: str) -> None:
 # ── 工具调用循环 ─────────────────────────────────────────────────────
 
 
-async def run_tool(room_id: str, name: str, args: dict, who: str, approved: bool = False) -> str:
+async def run_tool(room_id: str, name: str, args: dict, who: str, approved: bool = False) -> tools.ToolResult:
     # 工具日志里带上调用参数：之后作为对话历史里的工具调用记录（见 history()）
     await mx.send_text(room_id, f"🔧 {tools.describe_action(name, args)}", notice=True,
                        **{"io.synneu.tool": {"name": name, "args": args}})
@@ -199,7 +199,7 @@ async def run_tool(room_id: str, name: str, args: dict, who: str, approved: bool
         except httpx.HTTPError as e:
             log.warning("upload screenshot failed: %s", e)
     log.info("tool %s %s → %s", name, args, result.text[:200])
-    return result.text
+    return result
 
 
 async def process_calls(room_id: str, messages: list[dict], calls: list[dict], who: str) -> bool:
@@ -210,17 +210,24 @@ async def process_calls(room_id: str, messages: list[dict], calls: list[dict], w
             args = json.loads(call["function"].get("arguments") or "{}")
         except json.JSONDecodeError:
             args = {}
-        if tools.needs_confirmation(name, args):
-            pending[room_id] = Pending(messages=messages, calls=calls[i:])
-            # 带 io.synneu.confirm 标记：不进入对话历史，避免模型学着自己“伪造”确认提示
-            await mx.send_text(
-                room_id,
-                f"⚠️ 需要确认：{tools.describe_action(name, args)}\n回复「确认」执行，「取消」放弃。",
-                **{"io.synneu.confirm": True},
-            )
-            return False
-        messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": await run_tool(room_id, name, args, who)})
+        if not tools.needs_confirmation(name, args):
+            result = await run_tool(room_id, name, args, who)
+            if not result.confirm_next:
+                messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result.text})
+                continue
+        await ask_confirm(room_id, messages, calls[i:], name, args)
+        return False
     return True
+
+
+async def ask_confirm(room_id: str, messages: list[dict], calls: list[dict], name: str, args: dict) -> None:
+    pending[room_id] = Pending(messages=messages, calls=calls)
+    # 带 io.synneu.confirm 标记：不进入对话历史，避免模型学着自己“伪造”确认提示
+    await mx.send_text(
+        room_id,
+        f"⚠️ 需要确认：{tools.describe_action(name, args)}\n回复「确认」执行，「取消」放弃。",
+        **{"io.synneu.confirm": True},
+    )
 
 
 # 用户明确写出了要执行的命令（“在终端执行：ls -la”“运行 date”）：直接按原样执行，不经过模型（小模型会改写，甚至谎称已执行）
@@ -272,7 +279,10 @@ async def resume(room_id: str, p: Pending, approved: bool, who: str) -> None:
         await abandon(room_id, p, who, "cancelled", "已取消。")
         return
     result = await run_tool(room_id, name, args, who, approved=True)
-    p.messages.append({"role": "tool", "tool_call_id": first.get("id", ""), "content": result})
+    if result.confirm_next:   # 没有执行（如点击位置的画面变了）：重新请用户确认
+        await ask_confirm(room_id, p.messages, p.calls, name, args)
+        return
+    p.messages.append({"role": "tool", "tool_call_id": first.get("id", ""), "content": result.text})
     if await process_calls(room_id, p.messages, rest, who):
         await agent_loop(room_id, p.messages, who, used_tool=True)
 
@@ -391,6 +401,9 @@ claude_watcher: asyncio.Task | None = None
 async def start() -> None:
     global claude_watcher
     if zc:
+        if "macos" in TOOLS:
+            from agents import desktop_mcp
+            await desktop_mcp.start()    # 先于 ZeroClaw 的会话：它建立会话时读取工具列表
         await zc.ensure_started()
     if CLAUDE_CODE:
         claude_watcher = asyncio.create_task(claude_code.watch(on_claude_event))
@@ -404,6 +417,9 @@ async def stop() -> None:
     if claude_watcher:
         claude_watcher.cancel()
     if zc:
+        if "macos" in TOOLS:
+            from agents import desktop_mcp
+            await desktop_mcp.stop()
         await zc.close()
 
 

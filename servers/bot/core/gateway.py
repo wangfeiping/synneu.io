@@ -52,18 +52,22 @@ async def chat(messages: list[dict], tools: list[dict] | None = None, model: str
         return r.json()["choices"][0]["message"]
 
 
-def describe_image_sync(png: bytes) -> str:
-    """用视觉模型描述截图（同步，供工具线程调用）。"""
+def ask_image_sync(png: bytes, prompt: str, **params) -> str:
+    """让视觉模型看图回答（同步，供工具线程调用）。"""
     if not VISION_MODEL:
-        return "（没有配置视觉模型，无法描述屏幕内容）"
+        raise RuntimeError("没有配置视觉模型")
     url = "data:image/png;base64," + base64.b64encode(png).decode()
-    body = {"model": VISION_MODEL, "messages": [{"role": "user", "content": [
-        {"type": "text", "text": f"简要描述“{DISPLAY_NAME}”的这张屏幕截图：有哪些窗口/应用，主要内容是什么。用中文，不超过 150 字。"},
-        {"type": "image_url", "image_url": {"url": url}},
-    ]}]}
+    body = {"model": VISION_MODEL, **params, "messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": prompt}]}]}
+    r = httpx.post(f"{GATEWAY_URL}/chat/completions", json=body, headers=HEADERS, timeout=300)
+    if r.status_code != 200:
+        raise _error(r.content, r.status_code)
+    return (r.json()["choices"][0]["message"].get("content") or "").strip()
+
+
+def describe_image_sync(png: bytes) -> str:
+    """用视觉模型描述截图。"""
     try:
-        r = httpx.post(f"{GATEWAY_URL}/chat/completions", json=body, headers=HEADERS, timeout=300)
-        r.raise_for_status()
-        return (r.json()["choices"][0]["message"].get("content") or "").strip()
+        return ask_image_sync(png, f"简要描述“{DISPLAY_NAME}”的这张屏幕截图：有哪些窗口/应用，主要内容是什么。用中文，不超过 150 字。")
     except Exception as e:
         return f"（视觉模型调用失败：{e}）"

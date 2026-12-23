@@ -3,6 +3,7 @@
 由 synneu-bot-desktop.service 以单独的系统用户运行：网页内容不可信，所以它和 bot 分开，读不到 bot 的对话记录和密钥。
 要不要用户确认由 bot 那一侧（tools/desktop.py）判断，这里只负责执行。
 协议：每个连接发一行 JSON {"op": 操作, ...参数}，回一行 JSON {"ok": 结果} 或 {"error": 说明}。
+{"op": "stream"} 例外：之后一直发画面，直到对方断开，格式见 stream()。
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ import os
 import re
 import shlex
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote_plus
 
@@ -255,6 +258,61 @@ async def op_shot() -> str:
     return base64.b64encode(await asyncio.to_thread(_shot)).decode()
 
 
+FPS = 12
+
+
+async def stream(w: asyncio.StreamWriter) -> None:
+    """通话中看屏幕：先发一行 JSON {"ok": {"width", "height"}}，再不断发 4 字节长度 + 一帧 BGRA（带鼠标指针）。
+
+    画面没变时每秒发一个长度 0，表示还活着。不占用 lock：操作进行时画面也要更新。
+    """
+    # X 连接只能在创建它的线程里用
+    with ThreadPoolExecutor(1) as pool:
+        run = asyncio.get_running_loop().run_in_executor
+        screen = await run(pool, lambda: mss.MSS(display=DISPLAY, with_cursor=True))
+        try:
+            w.write(json.dumps({"ok": {"width": W, "height": H}}).encode() + b"\n")
+            last, sent = b"", 0.0
+            while not w.is_closing():
+                t = time.monotonic()
+                data = await run(pool, lambda: bytes(screen.grab(screen.monitors[0]).raw))
+                if data != last:
+                    w.write(len(data).to_bytes(4, "big") + data)
+                    last, sent = data, t
+                elif t - sent >= 1:
+                    w.write(bytes(4))
+                    sent = t
+                await w.drain()
+                await asyncio.sleep(max(0.0, 1 / FPS - (time.monotonic() - t)))
+        finally:
+            await run(pool, screen.close)
+
+
+async def op_mouse(do: str, x: float, y: float, button: str = "left", count: int = 1, x2: float = 0, y2: float = 0,
+                   dx: int = 0, dy: int = 0) -> str:
+    """坐标按 0–1 归一化。"""
+    def at(fx: float, fy: float) -> list[str]:
+        return ["mousemove", str(min(max(int(fx * W), 0), W - 1)), str(min(max(int(fy * H), 0), H - 1))]
+    await sh("xdotool", *at(x, y))
+    if do == "click":
+        await sh("xdotool", "click", "--repeat", str(int(count)), "--delay", "80", {"left": "1", "middle": "2", "right": "3"}[button])
+    elif do == "drag":
+        await sh("xdotool", "mousedown", "1")
+        try:
+            for i in range(1, 21):
+                await sh("xdotool", *at(x + (x2 - x) * i / 20, y + (y2 - y) * i / 20))
+                await asyncio.sleep(0.02)
+        finally:
+            await sh("xdotool", "mouseup", "1")
+    elif do == "scroll":
+        for n, plus, minus in ((int(dy), "4", "5"), (int(dx), "7", "6")):
+            if n:
+                await sh("xdotool", "click", "--repeat", str(min(abs(n), 30)), "--delay", "20", plus if n > 0 else minus)
+    elif do != "move":
+        raise Failed("未知的鼠标操作")
+    return "ok"
+
+
 async def ui() -> dict:
     """当前窗口的按钮、输入框等，带编号（经无障碍接口，见 a11y.py）。"""
     r = json.loads(await sh("/usr/bin/python3", A11Y, "list"))
@@ -306,14 +364,18 @@ async def dispatch(req: dict) -> dict:
         return {"error": str(e)}
     except TimeoutError:
         return {"error": f"超过 {OP_TIMEOUT} 秒没有完成"}
-    except (PlaywrightError, TypeError, ValueError, OSError) as e:
+    except (PlaywrightError, TypeError, ValueError, KeyError, OSError) as e:
         log.warning("%s failed: %s", fn.__name__, e)
         return {"error": str(e).splitlines()[0][:300]}
 
 
 async def serve(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
     try:
-        res = await dispatch(json.loads(await asyncio.wait_for(r.readline(), 10)))
+        req = json.loads(await asyncio.wait_for(r.readline(), 10))
+        if req.get("op") == "stream":
+            await stream(w)
+            return
+        res = await dispatch(req)
         w.write(json.dumps(res, ensure_ascii=False).encode() + b"\n")
         await w.drain()
     except (ValueError, OSError, asyncio.TimeoutError) as e:

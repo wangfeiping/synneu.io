@@ -1,4 +1,4 @@
-from agents.zeroclaw_bridge import denied_keys, needs_nudge, permission_action, rejected
+from agents.zeroclaw_bridge import denied_keys, needs_nudge, permission_action, rejected, tool_action
 from agents.zeroclaw import Permission, ToolCall
 
 
@@ -29,3 +29,14 @@ def test_made_up_data():
     assert needs_nudge("内存还有 12 GB 可用", False)
     assert not needs_nudge("一加一等于 2。", False)
     assert not needs_nudge("1 GB 等于 1024 MB。", False)
+
+
+def test_mouse_actions():
+    def ask(tool, detail):
+        return permission_action(Permission(f"Approve {tool}?", detail, tool))
+    assert ask("desktop__mouse_click", "button: left, double: true, target: 设置, 第二个按钮") == "用鼠标双击“设置, 第二个按钮”"
+    assert ask("desktop__mouse_click", "button: right, target: 桌面") == "用鼠标右键单击“桌面”"
+    assert ask("desktop__mouse_drag", "end: 废纸篓, start: 文件 a") == "用鼠标把“文件 a”拖到“废纸篓”"
+    assert tool_action(ToolCall("1", "desktop__mouse_move", raw_input={"target": "保存"})) == "把鼠标移到“保存”"
+    p = Permission("Approve desktop__mouse_click?", "target: x", "desktop__mouse_click")
+    assert rejected(ToolCall("1", "desktop__mouse_click"), denied_keys(p))

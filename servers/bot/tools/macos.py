@@ -1,4 +1,4 @@
-"""macOS 工具：终端、应用、AppleScript、截图、系统状态、音量、通知。"""
+"""macOS 工具：终端、应用、AppleScript、截图、鼠标、系统状态、音量、通知。"""
 
 from __future__ import annotations
 
@@ -8,13 +8,15 @@ import platform
 import re
 import shlex
 import shutil
+import socket
 import tempfile
 import threading
 import time
 
 from core import gateway
-from core.settings import WORK_DIR
+from core.settings import STATE_DIR, WORK_DIR
 from policy import shell as shell_policy
+from tools import pointer
 from tools.common import CONFIRM, SHELL, ToolResult, clip as _clip, run as _run, shell_risk, tool
 
 log = logging.getLogger("bot.macos")
@@ -257,3 +259,71 @@ def screenshot(describe: bool = False) -> ToolResult:
     if describe:
         text += "\n屏幕内容：" + gateway.describe_image_sync(png)
     return ToolResult(text, image_png=png)
+
+
+# ── 鼠标（工具见 pointer.py） ─────────────────────────────────────────
+
+MOUSE_SOCKET = STATE_DIR / "mouse.sock"   # Synneu Mouse.app（deploy/mouse/mouse.c）
+NO_ACCESSIBILITY = ("Synneu Mouse 没有控制 Mac 的权限，不能操作鼠标。请在 Mac 的“系统设置 → 隐私与安全 → 系统与App保护覆盖”"
+                    "（旧版系统叫“辅助功能”）里允许 Synneu Mouse")
+
+
+def _pointer_capture() -> bytes:
+    png = take_screenshot()
+    if png is None:
+        raise RuntimeError("截图失败：当前不是 Mac，或没有“屏幕录制”权限")
+    return png
+
+
+def _at(x: float, y: float) -> str:
+    """归一化坐标 → 屏幕坐标。截图只截主显示器，也就是目标显示器（见 display.py）。"""
+    from tools import display
+    _, target = display.current()
+    if not target:
+        raise RuntimeError("没有可用的显示器")
+    left, top, w, h = target["bounds"]
+    # 最右、最下边缘的坐标已经在屏幕外
+    return f"{left + min(x * w, w - 1):.1f} {top + min(y * h, h - 1):.1f}"
+
+
+def _locked() -> bool:
+    import Quartz
+    return bool((Quartz.CGSessionCopyCurrentDictionary() or {}).get("CGSSessionScreenIsLocked"))
+
+
+def _mouse(command: str) -> None:
+    if _locked():
+        # 显示器熄灭时系统也报“已锁屏”；没设置“需要密码”的话，唤醒后就解锁了
+        _ensure_display()
+        for _ in range(6):
+            if not _locked():
+                break
+            time.sleep(0.5)
+        else:
+            raise RuntimeError("Mac 已锁屏，不能操作鼠标。请先解锁")
+    r = _send_mouse(command)
+    if r == "denied":   # 刚授权时，已经在运行的进程看不到新权限（macOS 27 实测）：重启它再试一次
+        _run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/io.synneu.mouse"], timeout=10)
+        time.sleep(1.5)
+        r = _send_mouse(command)
+    if r != "ok":
+        raise RuntimeError(NO_ACCESSIBILITY if r == "denied" else f"鼠标操作失败：{r or '没有回应'}")
+
+
+def _send_mouse(command: str) -> str:
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(10)
+            s.connect(str(MOUSE_SOCKET))
+            s.sendall(command.encode() + b"\n")
+            return s.recv(20).decode()
+    except OSError as e:
+        raise RuntimeError(f"Synneu Mouse 没有运行，重新运行 deploy/install-macos.sh：{e}") from e
+
+
+pointer.use(pointer.Backend(
+    capture=_pointer_capture,
+    move=lambda x, y: _mouse(f"move {_at(x, y)}"),
+    click=lambda x, y, button, count: _mouse(f"click {_at(x, y)} {('left', 'right', 'middle').index(button)} {count}"),
+    drag=lambda x, y, x2, y2: _mouse(f"drag {_at(x, y)} {_at(x2, y2)}"),
+    scroll=lambda x, y, dx, dy: _mouse(f"scroll {_at(x, y)} {dx} {dy}")))

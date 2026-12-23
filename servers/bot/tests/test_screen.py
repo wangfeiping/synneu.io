@@ -36,7 +36,7 @@ def test_test_capture():
     c = sc.TestCapture()
     c.start()
     f = c.latest()
-    assert len(f.nv12) == f.width * f.height * 3 // 2
+    assert len(f.data) == f.width * f.height * 3 // 2
 
 
 @pytest.mark.skipif(platform.system() != "Darwin", reason="仅 macOS")

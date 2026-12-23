@@ -8,6 +8,7 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 | `io.synneu.macbot.text` | `main.py` | 文字 |
 | `io.synneu.macbot.voice` | `python -m voice.agent start` | 语音（agent_name `mac-ai`） |
 | `io.synneu.macbot.display` | `python -m tools.display` | 显示器（物理优先，没有时用虚拟显示器） |
+| `io.synneu.mouse` | `~/Applications/Synneu Mouse.app` | 替 bot 操作鼠标，权限只给它（源码 `deploy/mouse/mouse.c`，改了源码要重新授权） |
 | `io.synneu.zeroclaw` | `zeroclaw daemon` | `BRAIN=zeroclaw` 时的大脑 |
 | `io.synneu.claude-cli` | `scripts/claude_cli_keeper.sh` | `CLAUDE_CLI_AUTOSTART=1` 时保持一个 Claude Code 会话 |
 
@@ -23,6 +24,8 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 | `run_applescript` | 控制应用、输入文字、按键 | **是** |
 | `list_apps` / `system_status` | 运行中的应用、系统状态 | 否 |
 | `screenshot` | 截屏发到聊天里；可让视觉模型描述屏幕内容 | 否 |
+| `mouse_move` / `mouse_scroll` | 移动鼠标、滚动 | 否 |
+| `mouse_click` / `mouse_drag` | 单击、双击、右键、拖动；先发标出位置的截图 | **是，每次** |
 | `set_volume` / `notify` | 调音量、发系统通知 | 否 |
 
 示例：“看看磁盘还剩多少空间”、“打开 Safari 访问 github.com”、“截个图看看屏幕上有什么”、“把音量调到 30”、“在 ~/code 里 git pull 一下”（需要确认）。
@@ -61,9 +64,17 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
    | **本地网络（Local Network）** | **必需**：连接 Ubuntu 上的 Matrix / LiveKit / 模型网关。macOS 15+ 不授予时日志里是 `No route to host`（通过 SSH 手动运行不受限制，所以手动测试正常而 launchd 服务连不上）。授予后执行 `launchctl kickstart -k gui/$(id -u)/io.synneu.macbot.text`（voice 同理）重启 |
    | 自动化（Automation）→ 终端 | `run_shell` 在“终端”窗口里执行命令（能看到命令和输出，需要时可以在窗口里输入密码）；未授权时退回后台执行。`.env` 设 `SHOW_TERMINAL=off` 可关闭 |
    | 自动化（Automation）→ System Events 等 | AppleScript 控制其他应用、`quit_app`、`list_apps`、`system_status` 里的“最前面的应用” |
-   | 辅助功能（Accessibility） | System Events 输入文字和按键 |
+   | 辅助功能（Accessibility；macOS 27 改名为“系统与App保护覆盖”） | 允许 **Synneu Mouse**：`mouse_*` 操作鼠标。macOS 27：点 ＋ → 最近请求里的 Synneu Mouse → **覆盖系统保护**（不要点“选取App”，那样只能控制指定的 App）。不要允许 `sshd-keygen-wrapper`。允许 `python3.12`（可选）：System Events 输入文字和按键 |
    | 屏幕录制（Screen Recording，“录屏与系统录音”） | `screenshot`、通话中“看屏幕”。允许后重启：`launchctl kickstart -k gui/$(id -u)/io.synneu.macbot.voice`（text 同理） |
    | 完全磁盘访问（可选） | 读取“文稿”“桌面”等受保护目录 |
+
+## 鼠标
+
+说“用鼠标点一下 XX”“把 A 拖到 B”。规则见 [`../README.md`](../README.md#安全)。Mac 锁屏时不能用。
+
+`BRAIN=zeroclaw` 时，鼠标和截图工具由文字服务经本机 MCP（`127.0.0.1:42618`，要令牌）提供，截图发到你最近私聊 @mac 的会话。
+`install-macos.sh` 会生成 `DESKTOP_MCP_TOKEN` 并在 `~/.zeroclaw/config.toml` 里登记（`deploy/zeroclaw_desktop.py`，原文件备份为 `config.toml.bak-desktop`）；
+点击和拖动写在 `always_ask` 里，不要删掉，也不要加进 `auto_approve`，否则点击不再确认。
 
 ## 显示器（物理优先，没有时用虚拟显示器）
 
@@ -87,7 +98,7 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 - App →“新聊天”→ **Mac mini**：文字指令。
 - 在和 Mac mini 的会话里点 📞：rtc-auth 看到房间里有 `@mac`，会派发 `mac-ai`，用语音操作 Mac。通话记录、执行的命令、截图都会写回这个会话。
 - **看屏幕**：通话中点 App 的“看屏幕”，或说“给我看屏幕 / 关掉屏幕”，实时查看主显示器的画面（最高 1080p、每秒 12 帧，可全屏、双指放大）。
-  只能看，不能远程点击；默认关闭，挂断或断线就停，断线恢复后 App 会自动重新打开；只有 `ALLOWED_USERS` 里的账号收得到画面。
+  只能看，不能在画面上点，要点什么就告诉 AI；默认关闭，挂断或断线就停，断线恢复后 App 会自动重新打开；只有 `ALLOWED_USERS` 里的账号收得到画面。
   看屏幕期间显示器保持点亮；Mac 已锁屏时只能看到锁屏界面，AI 会提醒先解锁。
   首次使用时 macOS 还会弹出“python3.12 正在请求绕过系统…直接访问屏幕和音频”，点“允许”；系统以后可能再次询问。
   打开、停止都会写进会话和 `state/audit.jsonl`。画面会带出屏幕上的一切（通知、密码、聊天），看的时候请留意。

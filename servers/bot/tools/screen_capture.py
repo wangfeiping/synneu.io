@@ -1,18 +1,23 @@
 """连续采集屏幕画面，给通话中的“看屏幕”用（voice/screen_share.py）。
 
 - MacCapture：ScreenCaptureKit，由系统缩放到指定大小、带鼠标指针；需要“屏幕录制”权限。只在画面变化时产生新的一帧。
+- DesktopCapture：@ubuntu 的虚拟桌面，画面由 desktop/server.py 经 unix socket 发来。
 - TestCapture：移动的测试图案，不需要权限，用来检查链路（.env 设 SCREEN_SHARE=test）。
 
 用法：cap = create(); cap.start(); cap.latest() → Frame；失败时抛 CaptureError（文字可以直接给用户看）。
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import platform
+import socket
 import threading
 import time
 from dataclasses import dataclass
+
+from core.settings import TOOLS
 
 log = logging.getLogger("bot.screen")
 MODE = os.environ.get("SCREEN_SHARE", "on").strip().lower()   # on / off / test
@@ -32,7 +37,8 @@ class Frame:
     seq: int
     width: int
     height: int
-    nv12: bytes
+    data: bytes
+    kind: str = "NV12"      # 像素格式，livekit 的 VideoBufferType 名称
 
 
 def fit(w: int, h: int) -> tuple[int, int]:
@@ -42,7 +48,7 @@ def fit(w: int, h: int) -> tuple[int, int]:
 
 
 def available() -> bool:
-    return MODE == "test" or (MODE == "on" and platform.system() == "Darwin")
+    return MODE == "test" or (MODE == "on" and (platform.system() == "Darwin" or "desktop" in TOOLS))
 
 
 def locked() -> bool:
@@ -52,8 +58,10 @@ def locked() -> bool:
     return bool((Quartz.CGSessionCopyCurrentDictionary() or {}).get("CGSSessionScreenIsLocked"))
 
 
-def create() -> "MacCapture | TestCapture":
-    return TestCapture() if MODE == "test" else MacCapture()
+def create() -> "MacCapture | DesktopCapture | TestCapture":
+    if MODE == "test":
+        return TestCapture()
+    return DesktopCapture() if "desktop" in TOOLS else MacCapture()
 
 
 class TestCapture:
@@ -76,6 +84,64 @@ class TestCapture:
         x = n * 12 % (w - 80)
         y[h // 2 - 40:h // 2 + 40, x:x + 80] = 235
         return Frame(n, w, h, y.tobytes() + b"\x80" * (w * h // 2))
+
+
+class DesktopCapture:
+    def __init__(self) -> None:
+        self._sock: socket.socket | None = None
+        self._frame: Frame | None = None
+        self._error: str | None = None
+        self._beat = 0.0
+
+    def start(self) -> None:
+        from tools.desktop import SOCKET
+        s = self._sock = socket.socket(socket.AF_UNIX)
+        s.settimeout(5)
+        try:
+            s.connect(SOCKET)
+            s.sendall(b'{"op": "stream"}\n')
+            f = s.makefile("rb")
+            head = json.loads(f.readline() or b"{}")
+        except (OSError, ValueError) as e:
+            raise CaptureError(f"虚拟桌面没有运行（synneu-bot-desktop）：{e}") from e
+        if "ok" not in head:   # 桌面服务还是旧版本时回“未知操作”
+            raise CaptureError(f"虚拟桌面不能提供画面：{head.get('error') or '没有回应'}")
+        self._beat = time.monotonic()
+        threading.Thread(target=self._read, args=(f, head["ok"]["width"], head["ok"]["height"]), daemon=True).start()
+
+    def _read(self, f, w: int, h: int) -> None:
+        seq = 0
+        try:
+            while len(n := f.read(4)) == 4:
+                if size := int.from_bytes(n, "big"):
+                    data = f.read(size)
+                    if len(data) != w * h * 4:
+                        break
+                    seq += 1
+                    self._frame = Frame(seq, w, h, data, "BGRA")
+                self._beat = time.monotonic()
+            self._error = "虚拟桌面断开了"
+        except (OSError, ValueError) as e:
+            self._error = f"虚拟桌面断开了：{e}"
+        finally:
+            f.close()
+
+    def error(self) -> str | None:
+        if not self._error and self._beat and time.monotonic() - self._beat > STALL_SECONDS:
+            return f"超过 {STALL_SECONDS} 秒没有收到虚拟桌面的画面"
+        return self._error
+
+    def latest(self) -> Frame | None:
+        return self._frame
+
+    def stop(self) -> None:
+        if self._sock:
+            try:
+                self._sock.shutdown(socket.SHUT_RDWR)   # 让读取线程立即结束
+            except OSError:
+                pass
+            self._sock.close()
+            self._sock = None
 
 
 _output_class = None

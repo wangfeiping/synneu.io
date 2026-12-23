@@ -1,4 +1,4 @@
-"""通话中“看屏幕”：把本机屏幕作为一路视频发布到通话房间。只能看，不能远程点击。
+"""通话中“看屏幕”：把本机屏幕（@ubuntu 是它的虚拟桌面）作为一路视频发布到通话房间。只能看，不能在画面上点；让 AI 点见 tools/pointer.py。
 
 - 默认关闭；拨打电话的人点 App 里的“看屏幕”（RPC io.synneu.screen）或说“给我看屏幕”才开始，挂断、断线或说“关掉屏幕”就停；
 - 只有允许操作本机的账号（ALLOWED_USERS）能收到画面：房间里有其他人时，他们只能听到声音；
@@ -49,7 +49,7 @@ class ScreenShare:
         self._task: asyncio.Task | None = None
         self._pub: rtc.LocalTrackPublication | None = None
         self._source: rtc.VideoSource | None = None
-        self._cap: sc.MacCapture | sc.TestCapture | None = None
+        self._cap: sc.MacCapture | sc.DesktopCapture | sc.TestCapture | None = None
         self._awake: subprocess.Popen | None = None
         self._bg: set[asyncio.Task] = set()
 
@@ -159,7 +159,7 @@ class ScreenShare:
                 now = time.monotonic()
                 f = self._cap.latest()
                 if f and (f.seq != seq or now - sent >= IDLE_FRAME_SECONDS):
-                    self._source.capture_frame(rtc.VideoFrame(f.width, f.height, rtc.VideoBufferType.NV12, f.nv12))
+                    self._source.capture_frame(rtc.VideoFrame(f.width, f.height, getattr(rtc.VideoBufferType, f.kind), f.data))
                     seq, sent = f.seq, now
                 if now - checked >= 1:
                     checked = now

@@ -34,6 +34,7 @@ MAX_OUTPUT = int(os.environ.get("MAX_TOOL_OUTPUT", "6000"))
 class ToolResult:
     text: str                        # 返回给模型的结果
     image_png: bytes | None = None   # 截图（由 bot 发给用户）
+    confirm_next: bool = False       # 只做了准备（如把鼠标移过去）：由程序接着请用户确认同一个操作，不靠模型再调用一次
 
 
 @dataclass

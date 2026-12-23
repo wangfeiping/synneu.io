@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 DIR=$(pwd)
 LA=~/Library/LaunchAgents
 LOGS=~/Library/Logs/synneu
-SERVICES=(io.synneu.macbot.display io.synneu.macbot.text io.synneu.macbot.voice io.synneu.zeroclaw io.synneu.claude-cli)
+SERVICES=(io.synneu.macbot.display io.synneu.macbot.text io.synneu.macbot.voice io.synneu.mouse io.synneu.zeroclaw io.synneu.claude-cli)
 ZC_BIN=${ZEROCLAW_BIN:-$HOME/.local/bin/zeroclaw}
 
 if [[ ${1:-} == uninstall ]]; then
@@ -78,6 +78,13 @@ if [[ ${BRAIN:-local} == zeroclaw ]]; then
   # ZeroClaw 守护进程：网关只监听 127.0.0.1:42617，文字和语音两个服务通过 ws://…/acp 共用它（见 agents/zeroclaw.py）
   [[ -x $ZC_BIN ]] || { echo "✘ 没有找到 $ZC_BIN（见 README“ZeroClaw”安装步骤）"; exit 1; }
   echo "▶ 启动 ZeroClaw 守护进程"
+  # 鼠标和截图工具由文字 bot 经本机 MCP 提供给它（见 agents/desktop_mcp.py）
+  if [[ -z ${DESKTOP_MCP_TOKEN:-} ]]; then
+    DESKTOP_MCP_TOKEN=$(openssl rand -hex 32)
+    echo "DESKTOP_MCP_TOKEN=$DESKTOP_MCP_TOKEN" >> .env
+  fi
+  zc_changed=$(DESKTOP_MCP_TOKEN=$DESKTOP_MCP_TOKEN .venv/bin/python deploy/zeroclaw_desktop.py "${ZEROCLAW_AGENT:-mac}")
+  [[ $zc_changed != changed ]] || { echo "  已给 ZeroClaw 加上鼠标和截图工具"; launchctl bootout "gui/$(id -u)/io.synneu.zeroclaw" 2>/dev/null || true; sleep 3; }
   [[ -n ${ZEROCLAW_TOKEN:-} ]] || : > "$LOGS/io.synneu.zeroclaw.log"
   WD=$HOME KEEP=1 write_plist io.synneu.zeroclaw "$ZC_BIN" daemon
   for _ in $(seq 30); do curl -fsS -m 2 http://127.0.0.1:42617/health >/dev/null 2>&1 && break; sleep 1; done
@@ -107,6 +114,14 @@ else
 fi
 # 显示器：物理显示器优先；没有时创建虚拟显示器，并保证目标显示器是主显示器（见 tools/display.py）
 write_plist io.synneu.macbot.display "$DIR/.venv/bin/python" -m tools.display
+# 鼠标：单独的小 App，只有它有控制 Mac 的权限（见 deploy/mouse/mouse.c）
+before=$(cat "$HOME/Applications/Synneu Mouse.app/Contents/Resources/source" 2>/dev/null || true)
+bash deploy/mouse/build.sh
+if [[ -x "$HOME/Applications/Synneu Mouse.app/Contents/MacOS/mouse" ]]; then
+  mkdir -p state
+  keep=1; [[ $before == "$(cat "$HOME/Applications/Synneu Mouse.app/Contents/Resources/source")" ]] || keep=0
+  KEEP=$keep write_plist io.synneu.mouse "$HOME/Applications/Synneu Mouse.app/Contents/MacOS/mouse" "$DIR/state/mouse.sock"
+fi
 write_plist io.synneu.macbot.text  "$DIR/.venv/bin/python" "$DIR/main.py"
 write_plist io.synneu.macbot.voice "$DIR/.venv/bin/python" -m voice.agent start
 

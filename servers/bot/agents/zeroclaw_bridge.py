@@ -23,8 +23,19 @@ CONSOLE_LOG = Path(os.path.expanduser("~/Library/Logs/synneu/zeroclaw-tools.log"
 CONSOLE_TITLE = "bot · ZeroClaw"
 
 
+DESKTOP = "desktop__"   # 鼠标和截图工具（agents/desktop_mcp.py）在 ZeroClaw 里的名称前缀
+
+
+def desktop_action(name: str, args: dict) -> str:
+    """例如“用鼠标双击“保存””。"""
+    import tools
+    return tools.describe_action(name.removeprefix(DESKTOP), args).removesuffix("：先定位")
+
+
 def tool_action(tc: ToolCall) -> str:
     """工具调用的说明，例如“在终端执行：df -h”。"""
+    if (tc.title or "").startswith(DESKTOP):
+        return desktop_action(tc.title, tc.raw_input if isinstance(tc.raw_input, dict) else {})
     if tc.kind == "execute" and tc.title:
         return f"在终端执行：{tc.title}"
     return tc.title or "调用工具"
@@ -32,6 +43,9 @@ def tool_action(tc: ToolCall) -> str:
 
 def permission_action(p: Permission) -> str:
     """待批准操作的说明。ZeroClaw 的 detail 形如 "approved: false, command: rm x"。"""
+    if p.tool.startswith(DESKTOP):   # detail 形如 "button: left, double: true, target: 保存按钮"
+        args = dict(re.findall(r"(\w+): (.*?)(?=, (?:button|double|end|start|target): |$)", p.detail or "", re.S))
+        return desktop_action(p.tool, {**args, "double": args.get("double") == "true"})
     m = re.search(r"command:\s*(.+)$", p.detail or "", re.S)
     if m:
         cmd = m.group(1).strip()

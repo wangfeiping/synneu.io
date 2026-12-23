@@ -51,6 +51,11 @@ class Session:
         self.events.append((type_, data))
         await _send_event(self, len(self.events) - 1)
 
+    async def image(self, png: bytes) -> None:
+        """把截图发到用户的聊天里（确认之前让用户看到要点哪里）。"""
+        if room := notify_room():
+            await mx.send_image(room, png)
+
     async def ask(self, action: str) -> bool | None:
         """请用户确认。True 批准；False 拒绝；None 没有人回答。"""
         room = notify_room()

@@ -1,6 +1,6 @@
 """@ubuntu 的浏览器和桌面应用工具。实际操作由 desktop/server.py 在单独的虚拟桌面里完成，这里经 unix socket 调用。
 
-看网页、打开应用、截图直接执行；点击、填写、关窗口要确认；往桌面应用里打字和按键（可能是终端）只接受文字确认。
+看网页、打开应用、截图直接执行；点击、填写、关窗口要确认；鼠标操作见 pointer.py；往桌面应用里打字和按键（可能是终端）只接受文字确认。
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import os
 import socket
 
 from core import gateway
+from tools import pointer
 from tools.common import CONFIRM, HIGH, SAFE, ToolResult, tool
 
 SOCKET = os.environ.get("DESKTOP_SOCKET", "/run/synneu-desktop/sock")
@@ -142,7 +143,7 @@ def _window(r: dict) -> ToolResult:
     _app_labels.clear()
     _app_labels.update({e["ref"]: f"{e['kind']}“{e['label']}”" for e in r["elements"]})
     els = "\n".join(f"[{e['ref']}] {e['kind']} {e['label']}" for e in r["elements"])
-    return ToolResult(f"当前窗口：{r['window']}\n{els[:4500] or '（这个窗口没有提供按钮信息，可以截图查看、用按键操作）'}")
+    return ToolResult(f"当前窗口：{r['window']}\n{els[:4500] or '（这个窗口没有提供按钮信息，可以截图查看，用 mouse_click 或按键操作）'}")
 
 
 @tool("读取虚拟桌面当前应用窗口里的文字和按钮（带编号）。网页请用 browser_read。", show=lambda a: "读取当前应用窗口")
@@ -169,3 +170,11 @@ def screen_type(text: str) -> ToolResult:
 def screen_key(key: str) -> ToolResult:
     _call("key", key=key)
     return ToolResult("已按键，截图已发给用户。", image_png=_screen())
+
+
+pointer.use(pointer.Backend(
+    capture=_screen,
+    move=lambda x, y: _call("mouse", do="move", x=x, y=y),
+    click=lambda x, y, button, count: _call("mouse", do="click", x=x, y=y, button=button, count=count),
+    drag=lambda x, y, x2, y2: _call("mouse", do="drag", x=x, y=y, x2=x2, y2=y2),
+    scroll=lambda x, y, dx, dy: _call("mouse", do="scroll", x=x, y=y, dx=dx, dy=dy)))
