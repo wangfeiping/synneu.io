@@ -176,8 +176,37 @@ python scripts/e2e_duplex_test.py --user test --password <密码> --gateway-toke
 |---|---|---|---|
 | `VAD_MIN_SILENCE` | voice-agent 环境变量 | 0.35 | 静音多久算说完。调小响应更快，但容易把句中停顿当成说完 |
 | `ENDPOINT_MIN_DELAY` | voice-agent 环境变量 | 0.2 | 判定说完后再等多久 |
-| `VOICE_LLM_MODEL` / `QWEN_MODEL` | .env | qwen3.5:9b | 换更大的模型（如 35b）质量更好，但首 token 更慢 |
+| `VOICE_LLM_MODEL` / `QWEN_MODEL` | .env | qwen3.5:9b | 语音助手 / 文字聊天的模型，见下面“更换聊天模型”|
 | `TTS_SPEAKER_ID` | .env | 50 | Kokoro 说话人：3–57 中文女声，58–102 中文男声（`curl localhost:8091/voices`） |
+
+### 更换聊天模型
+
+默认用 Ollama 的 `qwen3.5:9b`。也可以换成 APUS Reflex4（35B MoE，Apache 2.0，能看图），由 Docker 里的 llama.cpp 运行：
+
+```bash
+./scripts/download-reflex.sh      # 约 36 GB，存到 data/models/reflex4
+# .env 里改成（VOICE_* 是语音助手用的，可以只换其中一组）：
+#   CHAT_PROVIDER=reflex
+#   QWEN_MODEL=reflex4
+#   VOICE_LLM_PROVIDER=reflex
+#   VOICE_LLM_MODEL=reflex4
+docker compose --profile reflex up -d reflex model-gateway
+```
+
+换回千问：把这四项改回 `ollama` / `qwen3.5:9b`，运行 `docker compose up -d model-gateway`，再 `docker compose stop reflex` 释放内存。
+
+本机（Ryzen AI MAX+ 395，2026-12-24）同一组小测试的结果，两者都关闭思考：
+
+| | qwen3.5:9b | Reflex4 Q4_K_M |
+|---|---|---|
+| 短问题首字（中位数） | 0.20 s | 0.14 s |
+| 生成速度 | 约 34 token/s | 约 64 token/s |
+| 工具调用（5 题） | 5 对 | 5 对 |
+
+- 占用约 40 GB 显存 / 内存且常驻。不要同时使用 `vision`（`qwen3-vl:32b`）等大模型，会耗尽内存。
+- 每路对话的上下文上限是 32K token，同时处理 2 路。
+- 如果宿主机的 `video`、`render` 组号不是 44、992，在 `.env` 里设置 `VIDEO_GID`、`RENDER_GID`（`getent group video render`）。
+- 这里只用它的普通对话能力；官方介绍的“快决策”和千万token长记忆需要官方自带的运行程序，没有接入。
 
 ## 当前阶段的限制（已知，后续处理）
 
@@ -207,6 +236,7 @@ servers/
 │   ├── init.sh             # 首次初始化
 │   ├── create-users.sh     # 创建账号
 │   ├── download-duplex-models.sh  # 下载真全双工模型
+│   ├── download-reflex.sh  # 下载 Reflex4 模型（可选）
 │   ├── e2e_test.py         # 端到端测试
 │   ├── e2e_duplex_test.py  # 真全双工端到端测试
 │   ├── e2e_agents.py       # agent 接口端到端测试

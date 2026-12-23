@@ -127,7 +127,9 @@ services:
       GATEWAY_TOKEN_PERSONAL: ${GATEWAY_TOKEN_PERSONAL}
       MODEL_GATEWAY_TOKEN: ${MODEL_GATEWAY_TOKEN}
       # 逻辑模型名对应的实际模型
+      CHAT_PROVIDER: ${CHAT_PROVIDER:-}
       QWEN_MODEL: ${QWEN_MODEL:-}
+      VOICE_LLM_PROVIDER: ${VOICE_LLM_PROVIDER:-}
       VOICE_LLM_MODEL: ${VOICE_LLM_MODEL:-}
       CLAUDE_MODEL: ${CLAUDE_MODEL:-}
       CLAUDE_TOKENS_PER_DAY: ${CLAUDE_TOKENS_PER_DAY:-}
@@ -154,6 +156,33 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8091/health')"]
       interval: 10s
       retries: 30
+
+  # ── 大模型 APUS Reflex4（可选，docker compose --profile reflex up -d reflex）──
+  # 官方 GGUF Q4_K_M 版（35B MoE），用 llama.cpp 的 Vulkan 镜像跑在 AMD GPU 上，约占 40 GB 显存 / 内存
+  # 模型文件：./scripts/download-reflex.sh（约 36 GB）。启用方法见 README“更换聊天模型”
+  reflex:
+    profiles: [reflex]
+    # 官方 server-vulkan 镜像 b13642；更旧的版本可能不支持 Qwen4 架构
+    image: ghcr.io/ggml-org/llama.cpp@sha256:71f6e969e56df077b26dfb70d819481e97842e1ad92d05bbcd1ee5272341e8c9
+    restart: unless-stopped
+    devices: [/dev/dri]
+    group_add: ["${VIDEO_GID:-44}", "${RENDER_GID:-992}"]   # 宿主机的 video、render 组号
+    command: >-
+      --model /models/APUS-Reflex4-Q4_K_M.gguf
+      --mmproj /models/mmproj-Reflex4-F16.gguf
+      --alias reflex4
+      --host 0.0.0.0 --port 8092
+      --gpu-layers 999
+      --ctx-size 65536 --parallel 2 --cache-ram 2048
+      --reasoning off
+    volumes:
+      - ./data/models/reflex4:/models:ro
+    ports:
+      - "127.0.0.1:8092:8092"   # 只给本机的 model-gateway 用
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8092/health"]
+      interval: 10s
+      retries: 60
 
   # ── AI 账号 ──────────────────────────────────────────────────────
   voice-agent:
