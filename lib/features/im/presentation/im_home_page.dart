@@ -228,6 +228,8 @@ class _RoomListView extends ConsumerWidget {
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true, // 默认最高只到屏幕的 9/16，放不下全部联系人
+      useSafeArea: true,
       builder: (ctx) => _NewChatSheet(parent: context),
     );
   }
@@ -254,53 +256,55 @@ class _NewChatSheet extends ConsumerWidget {
     }
 
     return SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const ListTile(dense: true, title: Text('和 AI 聊天')),
-          for (final (id, name, desc) in aiContacts)
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(dense: true, title: Text('和 AI 聊天')),
+            for (final (id, name, desc) in aiContacts)
+              ListTile(
+                leading: CircleAvatar(child: Text(name.characters.first)),
+                title: Text(name),
+                subtitle: Text('@$id · $desc'),
+                onTap: () => openDm(id),
+              ),
+            const Divider(),
             ListTile(
-              leading: CircleAvatar(child: Text(name.characters.first)),
-              title: Text(name),
-              subtitle: Text('@$id · $desc'),
-              onTap: () => openDm(id),
+              leading: const Icon(Icons.person_add_alt),
+              title: const Text('和某个用户私聊'),
+              onTap: () async {
+                final user = await _ask(context, '用户 ID', '例如 alice 或 @alice:synneu.io');
+                if (user != null && user.isNotEmpty) await openDm(user);
+              },
             ),
-          const Divider(),
-          ListTile(
-            leading: const Icon(Icons.person_add_alt),
-            title: const Text('和某个用户私聊'),
-            onTap: () async {
-              final user = await _ask(context, '用户 ID', '例如 alice 或 @alice:synneu.io');
-              if (user != null && user.isNotEmpty) await openDm(user);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.group_add_outlined),
-            title: const Text('新建群组'),
-            subtitle: const Text('可以邀请多个人和多个 AI'),
-            onTap: () async {
-              final name = await _ask(context, '群组名称', '');
-              if (name == null || name.isEmpty) return;
-              if (!context.mounted) return;
-              final members = await _ask(context, '邀请成员（逗号分隔）', '例如 qwen, claude, alice');
-              if (!context.mounted) return;
-              Navigator.pop(context);
-              final ids = (members ?? '')
-                  .split(RegExp(r'[,，\s]+'))
-                  .where((s) => s.isNotEmpty)
-                  .map(mx.normalizeUserId)
-                  .toList();
-              try {
-                final roomId = await mx.createGroup(name, ids);
-                if (parent.mounted) parent.push('/im/room/${Uri.encodeComponent(roomId)}');
-              } catch (e) {
-                if (parent.mounted) {
-                  ScaffoldMessenger.of(parent).showSnackBar(SnackBar(content: Text('创建失败：$e')));
+            ListTile(
+              leading: const Icon(Icons.group_add_outlined),
+              title: const Text('新建群组'),
+              subtitle: const Text('可以邀请多个人和多个 AI'),
+              onTap: () async {
+                final name = await _ask(context, '群组名称', '');
+                if (name == null || name.isEmpty) return;
+                if (!context.mounted) return;
+                final members = await _ask(context, '邀请成员（逗号分隔）', '例如 qwen, claude, alice');
+                if (!context.mounted) return;
+                Navigator.pop(context);
+                final ids = (members ?? '')
+                    .split(RegExp(r'[,，\s]+'))
+                    .where((s) => s.isNotEmpty)
+                    .map(mx.normalizeUserId)
+                    .toList();
+                try {
+                  final roomId = await mx.createGroup(name, ids);
+                  if (parent.mounted) parent.push('/im/room/${Uri.encodeComponent(roomId)}');
+                } catch (e) {
+                  if (parent.mounted) {
+                    ScaffoldMessenger.of(parent).showSnackBar(SnackBar(content: Text('创建失败：$e')));
+                  }
                 }
-              }
-            },
-          ),
-        ],
+              },
+            ),
+          ],
+        ),
       ),
     );
   }

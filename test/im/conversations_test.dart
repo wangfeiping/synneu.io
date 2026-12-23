@@ -202,4 +202,22 @@ void main() {
     expect(find.text('mac'), findsNothing);
     expect(find.text('qwen'), findsOneWidget);
   }, () => MockClient((r) => hs.handle(r))));
+
+  testWidgets('新建会话面板在小屏幕上也能看到全部联系人和操作', (tester) => http.runWithClient(() async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(() => withServer(() async => settle()));
+    await tester.pumpWidget(ProviderScope(
+      overrides: [matrixServiceProvider.overrideWith((ref) => mx)],
+      child: const MaterialApp(home: ImHomePage()),
+    ));
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('@ubuntu'), findsOneWidget);
+    await tester.ensureVisible(find.text('新建群组'));
+    await tester.pumpAndSettle();
+    expect(find.text('新建群组').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  }, () => MockClient((r) => hs.handle(r))));
 }

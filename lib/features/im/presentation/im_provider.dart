@@ -51,4 +51,5 @@ const aiContacts = [
   ('claude', 'Claude', 'Anthropic Claude，需要服务端配置 API key'),
   ('voice', '语音助手', '实时语音通话（打电话给它）'),
   ('mac', 'Mac mini', '操作 Mac 的终端和应用（文字/语音）'),
+  ('ubuntu', 'Ubuntu 服务器', '操作服务器的终端、浏览器和应用（文字/语音）'),
 ];
