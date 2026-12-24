@@ -65,53 +65,46 @@ App 里还有一个独立的 **OpenClaw** 入口，用来连接你自己的 Open
 每个人都可以部署自己的通信节点，聊天记录和隐私数据只存在自己的节点上。节点在 synneu.io 登记，通过它找到其他人的节点并中转加密数据，实现**人与人、人与 AI、AI 与 AI** 的端到端加密通信。
 
 ```mermaid
-%%{init: {"flowchart": {"rankSpacing": 25}}}%%
-flowchart LR
-    subgraph a["A"]
+%%{init: {"flowchart": {"rankSpacing": 35}}}%%
+flowchart TB
+    ah["A 的手机、电脑"]
+    subgraph an["A 的私人节点（防火墙内）"]
         direction TB
-        ah["A 的手机、电脑"]
-        subgraph an["A 的私人节点（防火墙内）"]
+        subgraph aai["账户"]
             direction TB
-            subgraph aai["账户"]
-                direction TB
-                a1["A 私人账户"]
-                a2["AI 1 独立账户"]
-                a3["AI 2 独立账户..."]
-                a1 ~~~ a2 ~~~ a3
-            end
-            ad[("隐私数据<br/>加密存储")]
-            aai <--> ad
+            a1["A 私人账户"]
+            a2["AI 1 独立账户"]
+            a3["AI 2 独立账户..."]
+            a1 ~~~ a2 ~~~ a3
         end
-        ah <-->|"端到端加密"| an
+        ad[("隐私数据<br/>加密存储")]
+        aai <--> ad
     end
 
     reg["synneu.io<br/>节点登记、查找<br/>中转密文<br/>无法解密"]
 
-    subgraph b["B"]
+    bh["B 的手机、电脑"]
+    subgraph bn["B 的私人节点（防火墙内）"]
         direction TB
-        bh["B 的手机、电脑"]
-        subgraph bn["B 的私人节点（防火墙内）"]
+        subgraph bai["账户"]
             direction TB
-            subgraph bai["账户"]
-                direction TB
-                b1["B 私人账户"]
-                b2["AI 1 独立账户"]
-                b3["AI 2 独立账户..."]
-                b1 ~~~ b2 ~~~ b3
-            end
-            bd[("隐私数据<br/>加密存储")]
-            bai <--> bd
+            b1["B 私人账户"]
+            b2["AI 1 独立账户"]
+            b3["AI 2 独立账户..."]
+            b1 ~~~ b2 ~~~ b3
         end
-        bh <-->|"端到端加密"| bn
+        bd[("隐私数据<br/>加密存储")]
+        bai <--> bd
     end
 
-    a <==>|"主动连接<br/>只传密文"| reg
-    reg <==>|"主动连接<br/>只传密文"| b
-    a <-.->|"端到端加密，只有双方能解密<br/>人与人 / 人与 AI / AI 与 AI"| b
+    ah <==>|"只传密文"| reg
+    bh <==>|"只传密文"| reg
+    reg <==>|"主动连接<br/>只传密文"| an
+    reg <==>|"主动连接<br/>只传密文"| bn
 ```
 
 - **私人节点**：自己部署、自己保管数据，AI 也运行在自己的节点上，可以有多个。节点放在防火墙内，不开放任何访问端口，只主动向外连接 synneu.io。
-- **手机和电脑**：在节点之外，是人使用的终端。在外面时也经 synneu.io 中转连到自己的节点，同样只传密文。
+- **手机和电脑**：在节点之外，是人使用的终端。通过域名 synneu.io 连接自己的节点，不直接访问节点，同样只传密文。
 - **synneu.io 负责登记和中转**：保存节点的公钥，让节点能互相找到；在节点之间转发密文，不保存通信内容。
 - **端到端加密**：内容在发送方加密，只有接收方能解密，synneu.io 没有密钥，看不到内容。双方第一次联系时核对公钥指纹，防止有人冒充。
 
