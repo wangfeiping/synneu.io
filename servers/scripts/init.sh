@@ -153,6 +153,9 @@ if [[ ! -f element/config.json ]]; then
 EOF
 fi
 
+# ── HTTPS 证书 ────────────────────────────────────────────────────────
+./scripts/tls.sh
+
 # ── 4. 语音模型 ────────────────────────────────────────────────────
 R=https://github.com/k2-fsa/sherpa-onnx/releases/download
 fetch_model() { # 目录名 下载路径

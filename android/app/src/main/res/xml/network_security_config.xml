@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  第一阶段私有通信网络服务（servers/）在局域网中以明文 HTTP/WS 提供，这里允许明文访问。
-  以后为 synneu.io 配置 HTTPS 后，把 cleartextTrafficPermitted 改回 false（或删除本文件）。
+  私有通信网络（servers/）已改用 HTTPS（根证书见 lib/features/im/data/private_ca.dart），但旧的明文端口和 OpenClaw（ws://）还在用，这里仍允许明文访问。
+  都停用后，把 cleartextTrafficPermitted 改回 false（或删除本文件）。
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">

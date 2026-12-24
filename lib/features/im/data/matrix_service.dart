@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show SocketException;
+import 'dart:io' show HandshakeException, SocketException;
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
@@ -24,7 +24,7 @@ class MatrixException implements Exception {
 /// 极简 Matrix 客户端：直接调用 Client-Server API。
 ///
 /// 第一阶段的约定（见 servers/README.md）：
-/// - 房间不开端到端加密（链路安全靠局域网/VPN，以后加 HTTPS）；
+/// - 房间不开端到端加密（链路用 HTTPS 加密，见 private_ca.dart）；
 /// - AI 账号就是普通 Matrix 用户，私聊即回复，群聊被 @ 才回复；
 /// - AI 的流式输出通过“编辑消息”（m.replace）实现，这里合并编辑后显示最新内容。
 class MatrixService extends ChangeNotifier {
@@ -34,7 +34,13 @@ class MatrixService extends ChangeNotifier {
   bool _onLan = false; // 正在使用局域网备用地址
   Future<bool>? _selecting;
 
-  MatrixService({LanFallback? lan}) : _lan = lan;
+  /// 打包时的默认地址
+  final String _defaultHomeserver, _defaultRtcAuth;
+
+  MatrixService({LanFallback? lan, String homeserver = '', String rtcAuthUrl = ''})
+      : _lan = lan,
+        _defaultHomeserver = homeserver,
+        _defaultRtcAuth = rtcAuthUrl;
 
   ImSession? _session;
   ImConnState _state = ImConnState.loggedOut;
@@ -176,11 +182,28 @@ class MatrixService extends ChangeNotifier {
     final raw = prefs.getString(_prefsKey);
     if (raw == null) return;
     try {
-      _session = ImSession.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      final saved = ImSession.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      _session = _upgraded(saved);
+      if (!identical(_session, saved)) await prefs.setString(_prefsKey, jsonEncode(_session!.toJson()));
       _startSync();
     } catch (_) {
       await prefs.remove(_prefsKey);
     }
+  }
+
+  /// 以前用明文 HTTP 登录的同一台服务器：改用现在默认的 HTTPS 地址，不用重新登录
+  ImSession _upgraded(ImSession s) {
+    final old = Uri.tryParse(s.homeserver), now = Uri.tryParse(_defaultHomeserver);
+    if (old == null || now == null || old.scheme != 'http' || now.scheme != 'https') return s;
+    final lanHost = _lan == null ? null : Uri.parse(_lan.homeserver).host;
+    if (old.host != now.host && old.host != lanHost) return s;
+    return ImSession(
+      homeserver: _defaultHomeserver,
+      rtcAuthUrl: _defaultRtcAuth,
+      userId: s.userId,
+      accessToken: s.accessToken,
+      deviceId: s.deviceId,
+    );
   }
 
   Future<void> login({
@@ -318,6 +341,9 @@ class MatrixService extends ChangeNotifier {
   /// 给用户看的连接错误（不带冗长的请求地址）
   static String describeError(Object e) {
     if (e is TimeoutException) return '服务器没有响应';
+    if (e is HandshakeException || '$e'.contains('CERTIFICATE_VERIFY_FAILED')) {
+      return '服务器证书不受信任（App 和服务器的证书不匹配，或不是自己的服务器）';
+    }
     final s = '$e';
     if (s.contains('errno = 101')) return '当前网络到不了服务器（手机没有可用的 IPv6）';
     return s.replaceFirst(RegExp(r',? uri=.*$', dotAll: true), '');
@@ -798,7 +824,8 @@ class MatrixService extends ChangeNotifier {
     while (s.endsWith('/')) {
       s = s.substring(0, s.length - 1);
     }
-    if (!s.startsWith('http')) s = 'http://$s';
+    // 没写协议时：HTTPS 端口（50010 / 50011）用 https
+    if (!s.startsWith('http')) s = '${RegExp(r':5001\d$').hasMatch(s) ? 'https' : 'http'}://$s';
     return s;
   }
 

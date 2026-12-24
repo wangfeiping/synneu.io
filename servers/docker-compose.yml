@@ -40,7 +40,7 @@ services:
     volumes:
       - ./data/synapse:/data
     ports:
-      - "50000:8008"         # Client-Server API（手机 App 直连，暂为 HTTP）。对外端口统一 50000–50100，见 README“端口”
+      - "50000:8008"         # Client-Server API（明文；手机 App 走 tls 服务的 50010）。对外端口统一 50000–50100，见 README“端口”
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8008/health"]
       interval: 10s
@@ -56,6 +56,15 @@ services:
       - ./element/config.json:/app/config.json:ro
     ports:
       - "50005:80"
+
+  # HTTPS / WSS 入口：私有证书（scripts/tls.sh 生成），App 打包时内置根证书
+  tls:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    network_mode: host       # 50010 Matrix / 50011 rtc-auth / 50012 LiveKit 信令
+    volumes:
+      - ./tls/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./data/tls/server:/tls:ro      # 不含根证书的签名密钥
 
   # ── 实时音视频 ───────────────────────────────────────────────────
   livekit:
@@ -97,6 +106,7 @@ services:
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
       LIVEKIT_PUBLIC_URL: ws://${PUBLIC_HOST}:50002
       LIVEKIT_PORT: "50002"
+      LIVEKIT_TLS_PORT: "50012"    # App 经 HTTPS 访问时返回 wss 地址
       SERVER_IDENTITY_KEY: ${SERVER_IDENTITY_KEY:-}
       # 语音 AI 列表：agent_name=Matrix 账号。房间里有哪个 AI 账号就派发哪个，都没有时用第一个
       VOICE_AGENTS: "voice-ai=@${VOICE_BOT_USER}:${SERVER_NAME},mac-ai=@${MAC_BOT_USER}:${SERVER_NAME},ubuntu-ai=@${UBUNTU_BOT_USER}:${SERVER_NAME}"

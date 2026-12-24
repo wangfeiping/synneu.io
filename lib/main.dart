@@ -7,6 +7,7 @@ import 'package:git2dart/git2dart.dart';
 import 'package:path_provider/path_provider.dart';
 import 'app/router.dart';
 import 'app/theme.dart';
+import 'features/im/data/private_ca.dart';
 import 'features/im/presentation/im_provider.dart';
 import 'features/im/presentation/incoming_call_page.dart';
 import 'features/tts/data/tts_foreground_service.dart';
@@ -28,6 +29,7 @@ class _ErrorLogger extends ProviderObserver {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  trustPrivateCa();
   TtsForegroundService.init();
   if (Platform.isAndroid) {
     // libgit2 在 Android 上创建临时 pack 文件时依赖 HOME 环境变量。

@@ -9,7 +9,7 @@ import '../domain/im_models.dart';
 
 /// Matrix 客户端（全局单例，App 启动时恢复登录并开始同步）
 final matrixServiceProvider = ChangeNotifierProvider<MatrixService>((ref) {
-  final svc = MatrixService(lan: _lanFallback);
+  final svc = MatrixService(lan: _lanFallback, homeserver: defaultHomeserver, rtcAuthUrl: defaultRtcAuth);
   svc.restore();
   return svc;
 });
