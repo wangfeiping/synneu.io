@@ -1,0 +1,52 @@
+[Unit]
+Description=synneu bot（@ubuntu）
+Wants=network-online.target
+StartLimitIntervalSec=0
+After=network-online.target docker.service
+
+[Service]
+User=synneu-bot
+Group=synneu-bot
+WorkingDirectory=/opt/synneu-bot/app
+# 只有 root 能读，由 systemd 传给进程
+EnvironmentFile=/etc/synneu-bot/env
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/synneu-bot/venv/bin/python main.py ubuntu
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30
+
+# 只能写自己的目录；看不到 /home（包括 servers/.env 和 data/）和 docker
+StateDirectory=synneu-bot
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/run/docker.sock -/run/containerd -/var/lib/docker -/etc/synneu-bot
+PrivateTmp=yes
+PrivateDevices=yes
+
+# 不能提升权限
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+MemoryMax=4G
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target

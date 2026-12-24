@@ -1,0 +1,30 @@
+#!/bin/bash
+# 以 root 运行的固定操作，由 synneu-op@<操作>.service 启动（bot 只能启动这种单元）。
+# 只接受下面名单里的操作；输出写到 /run/synneu-op/<操作>.out，bot 所在的组可读。
+set -uo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+op=${1:-}
+SERVICES=" synapse element livekit rtc-auth model-gateway speech voice-agent qwen-bot claude-bot omni duplex-agent ollama "
+verb=${op%%:*}; name=${op#*:}
+case $verb in
+  status) [[ $op == status ]] || exit 2 ;;
+  logs|restart) [[ $op == "$verb:$name" && $name =~ ^[a-z-]+$ && $SERVICES == *" $name "* ]] || exit 2 ;;
+  *) exit 2 ;;
+esac
+umask 027
+exec > "/run/synneu-op/$op.out" 2>&1
+
+container() { docker ps -aq --filter label=com.docker.compose.project=synneu --filter "label=com.docker.compose.service=$1"; }
+case $verb in
+  status)
+    docker ps -a --filter label=com.docker.compose.project=synneu --format '{{.Label "com.docker.compose.service"}}：{{.Status}}' | sort
+    echo "ollama：$(systemctl is-active ollama)" ;;
+  logs)
+    if [[ $name == ollama ]]; then journalctl -u ollama -n 60 --no-pager -o cat; exit; fi
+    c=$(container "$name"); [[ -n $c ]] || { echo "服务 $name 没有启用"; exit 1; }
+    docker logs --tail 60 "$c" ;;
+  restart)
+    if [[ $name == ollama ]]; then systemctl restart ollama && echo "已重启 ollama"; exit; fi
+    c=$(container "$name"); [[ -n $c ]] || { echo "服务 $name 没有启用"; exit 1; }
+    docker restart -t 20 "$c" >/dev/null && echo "已重启 $name" ;;
+esac

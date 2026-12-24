@@ -1,0 +1,82 @@
+name: synneu_io
+description: "集成 Git 和 AI Agent(ZeroClaw) 的多模态笔记应用，支持 Android 和 iOS。"
+publish_to: 'none'
+
+version: 1.0.7+8
+
+environment:
+  sdk: ^3.9.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+
+  # 状态管理
+  flutter_riverpod: ^2.6.1
+  riverpod_annotation: ^2.6.1
+
+  # 路由
+  go_router: ^14.6.3
+
+  # 文件系统
+  path_provider: ^2.1.5
+  path: ^1.9.0
+
+  # 语音录制
+  record: ^6.0.0
+
+  # 语音识别
+  speech_to_text: ^7.0.0
+
+  # 时间格式化
+  intl: ^0.20.1
+
+  # UUID 生成
+  uuid: ^4.5.1
+
+  # 本地持久化（元数据）
+  shared_preferences: ^2.3.4
+
+  # libgit2 Dart FFI 绑定（真实 git 实现，支持 Android ARM64）
+  git2dart: ^0.4.0
+  ffi: ^2.1.0
+
+  # HTTP（未来 ZeroClaw AI 接口）
+  http: ^1.2.2
+  crypto: ^3.0.3
+
+  # WebSocket（OpenClaw Gateway 协议通信）
+  web_socket_channel: ^3.0.1
+
+  # Markdown 渲染（AI 聊天消息）
+  flutter_markdown: ^0.7.4
+
+  # 本地神经网络 TTS（sherpa-onnx VITS 中文模型）
+  sherpa_onnx: ^1.10.32
+
+  # TTS 音频播放
+  audioplayers: ^6.1.1
+
+  # tar.bz2 解压（TTS 模型首次下载后解压）
+  archive: ^3.6.1
+
+  # 后台前台服务（息屏时保持 TTS 任务运行）
+  flutter_foreground_task: ^8.0.0
+
+  # 实时语音通话（LiveKit WebRTC，连接 servers/ 中部署的 LiveKit + 语音 AI）
+  livekit_client: ^2.5.0
+  permission_handler: ^11.4.0
+
+dev_dependencies:
+  fake_async: ^1.3.3
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+  build_runner: ^2.4.13
+  riverpod_generator: ^2.6.1
+  custom_lint: ^0.7.2
+  riverpod_lint: ^2.6.1
+
+flutter:
+  uses-material-design: true

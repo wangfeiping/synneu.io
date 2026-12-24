@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  私有通信网络（servers/）已改用 HTTPS（根证书见 lib/features/im/data/private_ca.dart），但旧的明文端口和 OpenClaw（ws://）还在用，这里仍允许明文访问。
+  都停用后，把 cleartextTrafficPermitted 改回 false（或删除本文件）。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system"/>
+        </trust-anchors>
+    </base-config>
+</network-security-config>

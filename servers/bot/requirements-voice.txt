@@ -1,0 +1,2 @@
+-r requirements.txt
+livekit-agents[openai,silero]==1.9.6

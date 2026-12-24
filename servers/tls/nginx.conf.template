@@ -1,0 +1,47 @@
+# HTTPS / WSS 入口。证书由 scripts/tls.sh 生成，App 只信任打包进去的根证书。
+#   50010 → 50000 Matrix    50011 → 50001 rtc-auth    50012 → 50002 LiveKit 信令
+# ${TLS_…} 由 docker-compose.yml 的环境变量填入（.env 可以改）
+worker_processes auto;
+events { worker_connections 1024; }
+
+http {
+  server_tokens off;
+  access_log off;               # 地址里可能带令牌（LiveKit 的 access_token），不记录
+  error_log /dev/stderr crit;   # 同上：error 级别的日志会带完整请求地址
+
+  ssl_certificate     /tls/server.crt;
+  ssl_certificate_key /tls/server.key;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_session_cache shared:tls:2m;
+
+  map $http_upgrade $connection_upgrade { default upgrade; '' ''; }
+
+  proxy_http_version 1.1;
+  proxy_set_header Host $http_host;     # rtc-auth 按它返回通话地址
+  proxy_set_header X-Forwarded-For $remote_addr;
+  proxy_set_header X-Forwarded-Proto https;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection $connection_upgrade;
+  proxy_buffering off;
+
+  server {
+    listen 50010 ssl;
+    listen [::]:50010 ssl;
+    client_max_body_size 100m;          # 和 Synapse 的 max_upload_size 一致
+    proxy_request_buffering off;
+    proxy_read_timeout 120s;            # /sync 长轮询 30 秒
+    location / { proxy_pass ${TLS_MATRIX_UPSTREAM}; }
+  }
+  server {
+    listen 50011 ssl;
+    listen [::]:50011 ssl;
+    location / { proxy_pass ${TLS_RTC_AUTH_UPSTREAM}; }
+  }
+  server {
+    listen 50012 ssl;
+    listen [::]:50012 ssl;
+    proxy_read_timeout 1h;              # 通话期间的 WebSocket
+    proxy_send_timeout 1h;
+    location / { proxy_pass ${TLS_LIVEKIT_UPSTREAM}; }
+  }
+}

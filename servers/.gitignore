@@ -1,0 +1,10 @@
+# 运行数据、模型、密钥都不进 git
+data/
+.env
+livekit/livekit.yaml
+element/config.json
+__pycache__/
+*.pyc
+bot/state/
+.venv/
+.pytest_cache/
