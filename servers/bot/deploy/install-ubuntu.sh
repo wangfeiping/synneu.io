@@ -19,6 +19,7 @@ if [[ ${1:-} == uninstall ]]; then
 fi
 
 val() { grep -m1 "^$1=" .env | cut -d= -f2- | sed -e 's/^"\(.*\)"$/\1/'; }
+url() { local v; v=$(val "$1" || true); echo "${v:-$2}"; }   # 服务地址：.env 里没有或留空时用默认值
 [[ -f .env ]] || { echo "✘ 没有 servers/.env，先运行 scripts/init.sh"; exit 1; }
 for k in SERVER_NAME TEST_USER UBUNTU_BOT_USER UBUNTU_BOT_PASSWORD GATEWAY_TOKEN_UBUNTU LIVEKIT_API_KEY LIVEKIT_API_SECRET; do
   [[ -n $(val $k || true) ]] || { echo "✘ .env 里没有 $k，先运行 scripts/init.sh"; exit 1; }
@@ -60,18 +61,18 @@ rm -rf "$APP/cache" "$APP/app"; mv "$APP/app.new" "$APP/app"
 echo "▶ 配置、固定操作和授权"
 install -d -m 700 /etc/synneu-bot
 ( umask 077; cat > /etc/synneu-bot/env <<ENV
-HOMESERVER_URL=http://127.0.0.1:50000
+HOMESERVER_URL=$(url HOMESERVER_URL http://127.0.0.1:50000)
 MATRIX_USER=@$(val UBUNTU_BOT_USER):$(val SERVER_NAME)
 MATRIX_PASSWORD=$(val UBUNTU_BOT_PASSWORD)
 ALLOWED_USERS=@$(val TEST_USER):$(val SERVER_NAME)
-GATEWAY_URL=http://127.0.0.1:50004/v1
+GATEWAY_URL=$(url GATEWAY_URL http://127.0.0.1:50004/v1)
 GATEWAY_TOKEN=$(val GATEWAY_TOKEN_UBUNTU)
 STATE_DIR=/var/lib/synneu-bot/state
 ENV
   { grep -v '^STATE_DIR=' /etc/synneu-bot/env; cat <<ENV
 STATE_DIR=/var/lib/synneu-bot-voice/state
 BOT_PROFILE=ubuntu
-LIVEKIT_URL=ws://127.0.0.1:50002
+LIVEKIT_URL=$(url LIVEKIT_URL ws://127.0.0.1:50002)
 LIVEKIT_API_KEY=$(val LIVEKIT_API_KEY)
 LIVEKIT_API_SECRET=$(val LIVEKIT_API_SECRET)
 ENV

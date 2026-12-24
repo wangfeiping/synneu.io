@@ -121,8 +121,8 @@ python scripts/e2e_test.py --user <用户名> --password <密码> --gateway-toke
 只在本机 127.0.0.1 监听、不对外的：speech 8091、omni 9060、Ollama 11434、语音端健康检查 50007（@voice）和 50008（@ubuntu；Mac mini 上是 @mac）。容器内部端口（synapse 8008、rtc-auth 8090）不占用宿主机端口。
 
 - 路由器（SoftBank）的 IPv6 过滤：方向 WAN→LAN、动作许可、目的地址填本机 IPv6，TCP 和 UDP 各一条 50000–50100。
-- App 默认服务器在打包时决定：环境变量 `SYNNEU_SERVER_HOST`（IPv4 / IPv6 / 域名，本机已写进 `~/.profile`，值为公网 IPv6），
-  未设置时用 `.env` 的 `PUBLIC_HOST`。`./scripts/build-apk.sh` 会给 IPv6 加方括号，生成 `https://[IPv6]:50010` 和 `:50011`。
+- App 默认服务器在打包时决定：`.env` 的 `SYNNEU_SERVER_HOST`（IPv4 / IPv6 / 域名；同名的 shell 环境变量优先），
+  留空时用 `PUBLIC_HOST`。`./scripts/build-apk.sh` 会给 IPv6 加方括号，生成 `https://[IPv6]:50010` 和 `:50011`。
 - **保持连接**：登录后 App 运行一个前台服务（通知栏“正在保持连接”），锁屏后继续同步；换网络时立即重连。会多用一些电，可在右上角菜单关掉“锁屏后保持连接”。
 - **局域网备用地址**：手机锁屏久了可能丢失 Wi-Fi 的 IPv6（系统漏收路由器通告，`errno 101`）。默认地址连不上时，App 自动改用 `PUBLIC_HOST`，能连上后再切回。
   换用前先让 rtc-auth 用 `.env` 的 `SERVER_IDENTITY_KEY` 证明身份（`/v1/identity`），避免在别处的 Wi-Fi 上把登录凭据发给别人的设备。换这个密钥后要重新打包。
@@ -132,7 +132,8 @@ python scripts/e2e_test.py --user <用户名> --password <密码> --gateway-toke
 - rtc-auth 返回的 LiveKit 地址跟随 App 访问它时用的主机名（局域网 IP、公网 IPv6、域名都适用）。
 - 公网 IPv4（SoftBank，IPv4 over IPv6）实测外部连接全部被拒，目前只能走 IPv6。
 - 运营商分配的 IPv6 前缀可能会变；变了要改 `SYNNEU_SERVER_HOST`、运行 `./scripts/tls.sh` 换证书、重新打包，并更新路由器规则。长期方案是域名 + 公共证书。
-- 测试：`python scripts/e2e_test.py --host 192.168.3.7 ...` 或 `--host "[IPv6]" ...`
+- 测试：`python scripts/e2e_test.py ...`（默认连 `.env` 的 `PUBLIC_HOST`），或加 `--host "[IPv6]"`
+- **地址都从 `.env` 读**：服务器地址、服务之间互相访问的地址、各模型服务的地址，见 `.env.example` 开头的“地址”一段。仓库里不写真实地址；改完运行 `docker compose up -d`。监听端口是固定的（路由器规则和 App 都依赖它们）。
 
 ### HTTPS（私有证书）
 
@@ -146,11 +147,11 @@ docker compose up -d tls     # nginx：50010 / 50011 / 50012
 
 - App 启动时把根证书加入信任（`lib/features/im/data/private_ca.dart`），其余校验照常：别人签发的证书、地址不符的证书都会被拒绝。
 - 根证书里没有 IP 地址，可以公开。**`data/tls/ca/ca.key` 是签名密钥，不能泄露**：拿到它的人可以冒充服务器。它不挂进容器，也不入库（`data/` 已忽略）。请另外备份：丢了就要重新生成并重新打包 App。
-- 服务器地址变了，或证书剩余不到 60 天：重新运行 `tls.sh`（新地址用环境变量 `SYNNEU_SERVER_HOST` 或命令行参数传入），它会让 nginx 重新加载。证书有效期约 10 年。
+- 服务器地址变了，或证书剩余不到 60 天：重新运行 `tls.sh`（新地址写进 `.env` 的 `SYNNEU_SERVER_HOST`，或用命令行参数传入），它会让 nginx 重新加载。证书有效期约 10 年。
 - 用旧版 App（明文）登录过的手机，装新包后自动改用 HTTPS 地址，不用重新登录。
 - 旧的明文端口 50000–50002 还开着：本机的 bot 和 Mac mini 在用，旧版 App 也在用。**所有手机都换成新包后，应该让它们只在本机和局域网监听**，否则公网上仍有明文入口。
 - 浏览器、iOS、第三方 Matrix 客户端不信任这个根证书；要用它们，还是要等域名 + 公共证书。
-- 检查：`curl --cacert data/tls/ca/ca.crt https://192.168.3.7:50010/health`
+- 检查：`curl --cacert data/tls/ca/ca.crt https://<PUBLIC_HOST>:50010/health`
 
 ### 真全双工语音（可选）
 
@@ -181,8 +182,8 @@ python scripts/e2e_duplex_test.py --user test --password <密码> --gateway-toke
 
 ### 手机连接
 
-1. 手机和服务器在同一局域网（当前服务器地址 `192.168.3.7`，**建议在路由器上做 DHCP 固定**）。
-2. App 首页右上角“私有通信网络”图标 → 点“使用测试账号（test）登录”，或输入自己的账号（服务器地址默认 `http://192.168.3.7:50000`，令牌服务默认 `http://192.168.3.7:50001`；打包时设了 `SYNNEU_SERVER_HOST` 则是那个地址）。
+1. 手机和服务器在同一局域网（地址是 `.env` 的 `PUBLIC_HOST`，**建议在路由器上做 DHCP 固定**）。
+2. App 首页右上角“私有通信网络”图标 → 点“使用测试账号（test）登录”，或输入自己的账号（服务器地址和令牌服务地址在打包时从 `.env` 写入；没有写入时要在登录页填写）。
 3. 右下角按钮 → 联系人：搜索用户，点名字聊天，点电话图标通话；右上角电话图标 → 选择“标准语音”或“真全双工（实验）”后和语音助手通话。
 4. 如果手机连不上，检查服务器防火墙是否放行 TCP 和 UDP 50000–50100：
    ```bash

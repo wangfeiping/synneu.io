@@ -6,7 +6,7 @@
           → 检查 Matrix 房间里收到了 @voice 发的通话记录
 
 依赖：pip install livekit httpx numpy
-用法：python e2e_test.py --user tester --password xxx --gateway-token xxx [--host 127.0.0.1]
+用法：python e2e_test.py --user tester --password xxx --gateway-token xxx [--host <地址>]
 """
 
 import argparse
@@ -20,12 +20,12 @@ import httpx
 import numpy as np
 from livekit import rtc
 
-from e2e_rooms import temp_rooms
+from e2e_rooms import default_host, temp_rooms
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--user", required=True)
 ap.add_argument("--password", required=True)
-ap.add_argument("--host", default="127.0.0.1")
+ap.add_argument("--host", default=default_host(), required=not default_host(), help="服务器地址，默认读 servers/.env 的 PUBLIC_HOST")
 ap.add_argument("--server-name", default="synneu.io")
 ap.add_argument("--question", default="你好，请问一加一等于几？")
 ap.add_argument("--gateway-token", required=True, help="servers/.env 的 MODEL_GATEWAY_TOKEN（合成提问、转写回答）")

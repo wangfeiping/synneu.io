@@ -23,7 +23,7 @@ register() { # user password admin(yes/no)
 }
 
 echo "▶ 等待 Synapse 就绪"
-for _ in $(seq 60); do curl -fsS http://localhost:50000/health >/dev/null 2>&1 && break; sleep 2; done
+for _ in $(seq 60); do curl -fsS "${HOMESERVER_URL:-http://127.0.0.1:50000}/health" >/dev/null 2>&1 && break; sleep 2; done
 
 if [[ -n $me && -z $my_pass ]]; then
   read -rsp "设置 @$me:$SERVER_NAME 的密码: " my_pass; echo

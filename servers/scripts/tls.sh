@@ -4,13 +4,14 @@
 #   data/tls/ca/ca.crt          根证书，build-apk.sh 把它打包进 APK。里面没有 IP 地址
 #   data/tls/server/server.*    nginx（compose 的 tls 服务）用的密钥和证书
 #
-# 证书里的地址：本机、.env 的 PUBLIC_HOST、环境变量 SYNNEU_SERVER_HOST，以及命令行参数里的其他 IP / 域名。
+# 证书里的地址：本机、.env 的 PUBLIC_HOST 和 SYNNEU_SERVER_HOST（同名环境变量优先），以及命令行参数里的其他 IP / 域名。
 # 地址变了：重新运行本脚本，它会换证书并让 nginx 重新加载；App 信任的是根证书，不用因为换证书重新打包。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
-extra_host=${SYNNEU_SERVER_HOST:-}
-PUBLIC_HOST=$(sed -n 's/^PUBLIC_HOST=//p' .env | tail -1)
+env_val() { sed -n "s/^$1=//p" .env | tail -1; }
+extra_host=${SYNNEU_SERVER_HOST:-$(env_val SYNNEU_SERVER_HOST)}
+PUBLIC_HOST=$(env_val PUBLIC_HOST)
 ca=data/tls/ca srv=data/tls/server
 mkdir -p "$ca" "$srv"
 

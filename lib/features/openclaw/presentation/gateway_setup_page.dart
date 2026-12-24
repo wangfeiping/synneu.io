@@ -14,7 +14,7 @@ class GatewaySetupPage extends ConsumerStatefulWidget {
 
 class _GatewaySetupPageState extends ConsumerState<GatewaySetupPage> {
   final _formKey = GlobalKey<FormState>();
-  final _hostCtrl = TextEditingController(text: '192.168.1.100');
+  final _hostCtrl = TextEditingController(text: const String.fromEnvironment('OPENCLAW_HOST'));
   final _portCtrl = TextEditingController(text: '18789');
   final _tokenCtrl = TextEditingController();
   final _nameCtrl = TextEditingController(text: 'Synneu');

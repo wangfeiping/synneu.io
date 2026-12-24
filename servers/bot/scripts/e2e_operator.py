@@ -1,6 +1,6 @@
 """能操作本机的 bot（@mac / @ubuntu）端到端测试：用允许的账号私聊，验证工具调用、确认/取消流程、语音通话和越权拦截。
 
-  python scripts/e2e_operator.py --user me --password xxx [--host 192.168.3.7] [--bot ubuntu] [--only text|voice|security|screen]
+  python scripts/e2e_operator.py --user me --password xxx [--host <地址>] [--bot ubuntu] [--only text|voice|security|screen]
 
 依赖：pip install livekit httpx numpy（bot 的虚拟环境里已经有）
 测试会在 bot 的家目录下创建并保留一个 synneu_bot_test.txt。
@@ -19,12 +19,12 @@ import httpx
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from e2e_rooms import temp_rooms  # noqa: E402
+from e2e_rooms import default_host, temp_rooms  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--user", required=True)
 ap.add_argument("--password", required=True)
-ap.add_argument("--host", default="192.168.3.7")
+ap.add_argument("--host", default=default_host(), required=not default_host(), help="服务器地址，默认读 servers/.env 的 PUBLIC_HOST")
 ap.add_argument("--server-name", default="synneu.io")
 ap.add_argument("--gateway-token", default="", help="测试语音时用来合成提问/转写回答（servers/.env 的 MODEL_GATEWAY_TOKEN）")
 ap.add_argument("--only", choices=["text", "voice", "security", "screen"], help="只跑一部分（screen：通话中看屏幕，只能单独指定）；各部分互不依赖，可以同时运行")

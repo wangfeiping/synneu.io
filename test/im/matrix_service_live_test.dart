@@ -1,7 +1,7 @@
 // MatrixService 连真实服务器的测试（默认跳过）。
 //
 // 需要先部署 servers/，然后：
-//   SYNNEU_HS=http://192.168.3.7:50000 SYNNEU_USER=test SYNNEU_PASS=xxx \
+//   SYNNEU_HS=http://<服务器>:50000 SYNNEU_USER=test SYNNEU_PASS=xxx \
 //     flutter test test/im/matrix_service_live_test.dart
 import 'dart:io';
 

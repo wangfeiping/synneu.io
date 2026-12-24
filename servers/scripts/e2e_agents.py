@@ -13,14 +13,14 @@ from urllib.parse import quote
 
 import httpx
 
-from e2e_rooms import temp_rooms
+from e2e_rooms import default_host, temp_rooms
 
 ap = argparse.ArgumentParser()
 ap.add_argument("agent")
 ap.add_argument("--user", required=True)
 ap.add_argument("--password", required=True)
 ap.add_argument("--token", required=True)
-ap.add_argument("--host", default="192.168.3.7")
+ap.add_argument("--host", default=default_host(), required=not default_host(), help="服务器地址，默认读 servers/.env 的 PUBLIC_HOST")
 ap.add_argument("--server-name", default="synneu.io")
 ap.add_argument("--restart", help="任务进行中执行这条命令重启网关，验证能接着读取")
 args = ap.parse_args()

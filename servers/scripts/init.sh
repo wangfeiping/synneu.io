@@ -14,7 +14,9 @@ rand() { head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "${1:-3
 if [[ ! -f .env ]]; then
   echo "▶ 生成 .env"
   host_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
-  sed -e "s/^PUBLIC_HOST=.*/PUBLIC_HOST=${host_ip:-192.168.3.7}/" \
+  host_ip=${PUBLIC_HOST:-$host_ip}
+  [[ -n $host_ip ]] || { echo "✘ 找不到本机的局域网地址，用 PUBLIC_HOST=<地址> ./scripts/init.sh 指定" >&2; exit 1; }
+  sed -e "s/^PUBLIC_HOST=.*/PUBLIC_HOST=$host_ip/" \
       -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(rand)/" \
       -e "s/^SYNAPSE_REGISTRATION_SECRET=.*/SYNAPSE_REGISTRATION_SECRET=$(rand 40)/" \
       -e "s/^LIVEKIT_API_SECRET=.*/LIVEKIT_API_SECRET=$(rand 48)/" \
@@ -33,6 +35,7 @@ if [[ ! -f .env ]]; then
 fi
 # 旧版 .env 升级：补上后来新增的变量
 add_var() { grep -q "^$1=" .env || { echo "▶ .env 新增 $1"; echo "$1=$2" >> .env; }; }
+add_var SYNNEU_SERVER_HOST ""
 add_var MAC_BOT_USER mac
 add_var MAC_BOT_PASSWORD "$(rand 24)"
 add_var UBUNTU_BOT_USER ubuntu

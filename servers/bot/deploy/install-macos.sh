@@ -87,15 +87,17 @@ if [[ ${BRAIN:-local} == zeroclaw ]]; then
   [[ $zc_changed != changed ]] || { echo "  已给 ZeroClaw 加上鼠标和截图工具"; launchctl bootout "gui/$(id -u)/io.synneu.zeroclaw" 2>/dev/null || true; sleep 3; }
   [[ -n ${ZEROCLAW_TOKEN:-} ]] || : > "$LOGS/io.synneu.zeroclaw.log"
   WD=$HOME KEEP=1 write_plist io.synneu.zeroclaw "$ZC_BIN" daemon
-  for _ in $(seq 30); do curl -fsS -m 2 http://127.0.0.1:42617/health >/dev/null 2>&1 && break; sleep 1; done
+  zc_ws=${ZEROCLAW_URL:-ws://127.0.0.1:42617/acp}
+  zc_http=${zc_ws/#ws/http}; zc_http=${zc_http%/acp}
+  for _ in $(seq 30); do curl -fsS -m 2 "$zc_http/health" >/dev/null 2>&1 && break; sleep 1; done
   if [[ -z ${ZEROCLAW_TOKEN:-} ]]; then
     # 首次运行：用守护进程打印的一次性配对码换取令牌，直接写进 .env（令牌不显示在屏幕上）
     code=$(grep -o 'X-Pairing-Code: [A-Za-z0-9_-]*' "$LOGS/io.synneu.zeroclaw.log" | head -1 | cut -d' ' -f2)
-    tok=$(curl -s -m 10 -X POST http://127.0.0.1:42617/pair -H "X-Pairing-Code: $code" \
+    tok=$(curl -s -m 10 -X POST "$zc_http/pair" -H "X-Pairing-Code: $code" \
           | .venv/bin/python -c 'import sys,json; print(json.load(sys.stdin).get("token", ""))' 2>/dev/null || true)
     [[ -n $tok ]] || { echo "✘ ZeroClaw 配对失败（看 $LOGS/io.synneu.zeroclaw.log）"; exit 1; }
     sed -i '' '/^ZEROCLAW_TOKEN=/d' .env
-    grep -q '^ZEROCLAW_URL=' .env || echo 'ZEROCLAW_URL=ws://127.0.0.1:42617/acp' >> .env
+    grep -q '^ZEROCLAW_URL=' .env || echo "ZEROCLAW_URL=$zc_ws" >> .env
     echo "ZEROCLAW_TOKEN=$tok" >> .env
     echo "  ✔ 已与 ZeroClaw 配对"
   fi

@@ -62,8 +62,15 @@ services:
     image: nginx:1.29-alpine
     restart: unless-stopped
     network_mode: host       # 50010 Matrix / 50011 rtc-auth / 50012 LiveKit 信令
+    environment:
+      # 镜像自带的启动脚本用这些变量把模板生成 /etc/nginx/nginx.conf
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
+      NGINX_ENVSUBST_FILTER: ^TLS_
+      TLS_MATRIX_UPSTREAM: ${TLS_MATRIX_UPSTREAM:-http://127.0.0.1:50000}
+      TLS_RTC_AUTH_UPSTREAM: ${TLS_RTC_AUTH_UPSTREAM:-http://127.0.0.1:50001}
+      TLS_LIVEKIT_UPSTREAM: ${TLS_LIVEKIT_UPSTREAM:-http://127.0.0.1:50002}
     volumes:
-      - ./tls/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./tls/nginx.conf.template:/etc/nginx/templates/nginx.conf.template:ro
       - ./data/tls/server:/tls:ro      # 不含根证书的签名密钥
 
   # ── 实时音视频 ───────────────────────────────────────────────────
@@ -101,10 +108,10 @@ services:
     environment:
       # 用户目录（/v1/users）
       DIRECTORY_DB: postgresql://directory:${DIRECTORY_DB_PASSWORD}@postgres/synapse
-      HOMESERVER_URL: http://synapse:8008
+      HOMESERVER_URL: ${RTC_HOMESERVER_URL:-http://synapse:8008}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
-      LIVEKIT_PUBLIC_URL: ws://${PUBLIC_HOST}:50002
+      LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:-ws://${PUBLIC_HOST}:50002}
       LIVEKIT_PORT: "50002"
       LIVEKIT_TLS_PORT: "50012"    # App 经 HTTPS 访问时返回 wss 地址
       SERVER_IDENTITY_KEY: ${SERVER_IDENTITY_KEY:-}
@@ -124,6 +131,12 @@ services:
     network_mode: host       # 需要访问宿主机 127.0.0.1 上的 Ollama / speech；监听 50004
     environment:
       GATEWAY_BIND: ${GATEWAY_BIND:-${PUBLIC_HOST}}   # 局域网 IPv4；PUBLIC_HOST 是域名时要在 .env 里单独设置
+      # 各模型服务的地址（空 = config.yaml 里的默认值）
+      OLLAMA_URL: ${OLLAMA_URL:-}
+      REFLEX_URL: ${REFLEX_URL:-}
+      SPEECH_URL: ${SPEECH_URL:-}
+      OMNI_URL: ${OMNI_URL:-}
+      ANTHROPIC_URL: ${ANTHROPIC_URL:-}
       STATE_DIR: /state
       TZ: ${TZ:-Asia/Tokyo}   # 每日额度按这个时区的零点重置
       # 第三方供应商的密钥只交给网关
@@ -201,14 +214,14 @@ services:
     network_mode: host
     depends_on: [livekit, model-gateway]
     environment:
-      LIVEKIT_URL: ws://127.0.0.1:50002
+      LIVEKIT_URL: ${LIVEKIT_URL:-ws://127.0.0.1:50002}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
       AGENT_HTTP_PORT: "50007"   # LiveKit Agents 健康检查（只监听 127.0.0.1）
       BOT_PROFILE: voice         # bot/profiles/voice.yaml
-      GATEWAY_URL: http://127.0.0.1:50004/v1
+      GATEWAY_URL: ${GATEWAY_URL:-http://127.0.0.1:50004/v1}
       GATEWAY_TOKEN: ${GATEWAY_TOKEN_VOICE}
-      HOMESERVER_URL: http://127.0.0.1:50000
+      HOMESERVER_URL: ${HOMESERVER_URL:-http://127.0.0.1:50000}
       MATRIX_USER: "@${VOICE_BOT_USER}:${SERVER_NAME}"
       MATRIX_PASSWORD: ${VOICE_BOT_PASSWORD}
       STATE_DIR: /state
@@ -221,10 +234,10 @@ services:
     network_mode: host
     depends_on: [synapse, model-gateway]
     environment:
-      HOMESERVER_URL: http://127.0.0.1:50000
+      HOMESERVER_URL: ${HOMESERVER_URL:-http://127.0.0.1:50000}
       MATRIX_USER: "@${QWEN_BOT_USER}:${SERVER_NAME}"
       MATRIX_PASSWORD: ${QWEN_BOT_PASSWORD}
-      GATEWAY_URL: http://127.0.0.1:50004/v1
+      GATEWAY_URL: ${GATEWAY_URL:-http://127.0.0.1:50004/v1}
       GATEWAY_TOKEN: ${GATEWAY_TOKEN_QWEN}
       BOT_PROFILE: qwen      # bot/profiles/qwen.yaml
       STATE_DIR: /state
@@ -238,10 +251,10 @@ services:
     network_mode: host
     depends_on: [synapse, model-gateway]
     environment:
-      HOMESERVER_URL: http://127.0.0.1:50000
+      HOMESERVER_URL: ${HOMESERVER_URL:-http://127.0.0.1:50000}
       MATRIX_USER: "@${CLAUDE_BOT_USER}:${SERVER_NAME}"
       MATRIX_PASSWORD: ${CLAUDE_BOT_PASSWORD}
-      GATEWAY_URL: http://127.0.0.1:50004/v1
+      GATEWAY_URL: ${GATEWAY_URL:-http://127.0.0.1:50004/v1}
       GATEWAY_TOKEN: ${GATEWAY_TOKEN_CLAUDE}
       BOT_PROFILE: claude    # bot/profiles/claude.yaml
       STATE_DIR: /state
@@ -272,12 +285,12 @@ services:
     network_mode: host          # 监听 50006（rtc-auth 调用，需要密钥）
     depends_on: [livekit, omni, model-gateway]
     environment:
-      LIVEKIT_URL: ws://127.0.0.1:50002
+      LIVEKIT_URL: ${LIVEKIT_URL:-ws://127.0.0.1:50002}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
-      GATEWAY_URL: http://127.0.0.1:50004/v1
+      GATEWAY_URL: ${GATEWAY_URL:-http://127.0.0.1:50004/v1}
       GATEWAY_TOKEN: ${GATEWAY_TOKEN_DUPLEX}
-      HOMESERVER_URL: http://127.0.0.1:50000
+      HOMESERVER_URL: ${HOMESERVER_URL:-http://127.0.0.1:50000}
       MATRIX_USER: "@${VOICE_BOT_USER}:${SERVER_NAME}"
       MATRIX_PASSWORD: ${VOICE_BOT_PASSWORD}
       STATE_DIR: /state

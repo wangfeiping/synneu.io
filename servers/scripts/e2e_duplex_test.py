@@ -1,6 +1,6 @@
 """真全双工模式端到端测试（需要 docker compose --profile duplex up -d）。
 
-  python scripts/e2e_duplex_test.py --user test --password xxx --gateway-token xxx [--host 192.168.3.7]
+  python scripts/e2e_duplex_test.py --user test --password xxx --gateway-token xxx [--host <地址>]
 
 流程：登录 → 新建房间 → 以 mode=duplex 申请通话令牌 → 加入 LiveKit 房间并等待语音 AI →
 「说」两句话（用 speech 服务合成）→ 录下 AI 的语音并转写 → 检查字幕和 Matrix 通话记录。
@@ -18,12 +18,12 @@ import httpx
 import numpy as np
 from livekit import rtc
 
-from e2e_rooms import temp_rooms
+from e2e_rooms import default_host, temp_rooms
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--user", required=True)
 ap.add_argument("--password", required=True)
-ap.add_argument("--host", default="192.168.3.7")
+ap.add_argument("--host", default=default_host(), required=not default_host(), help="服务器地址，默认读 servers/.env 的 PUBLIC_HOST")
 ap.add_argument("--gateway-token", required=True, help="servers/.env 的 MODEL_GATEWAY_TOKEN（合成提问、转写回答）")
 args = ap.parse_args()
 GH = {"Authorization": f"Bearer {args.gateway_token}"}

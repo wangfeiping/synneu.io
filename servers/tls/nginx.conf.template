@@ -1,5 +1,6 @@
 # HTTPS / WSS 入口。证书由 scripts/tls.sh 生成，App 只信任打包进去的根证书。
 #   50010 → 50000 Matrix    50011 → 50001 rtc-auth    50012 → 50002 LiveKit 信令
+# ${TLS_…} 由 docker-compose.yml 的环境变量填入（.env 可以改）
 worker_processes auto;
 events { worker_connections 1024; }
 
@@ -29,18 +30,18 @@ http {
     client_max_body_size 100m;          # 和 Synapse 的 max_upload_size 一致
     proxy_request_buffering off;
     proxy_read_timeout 120s;            # /sync 长轮询 30 秒
-    location / { proxy_pass http://127.0.0.1:50000; }
+    location / { proxy_pass ${TLS_MATRIX_UPSTREAM}; }
   }
   server {
     listen 50011 ssl;
     listen [::]:50011 ssl;
-    location / { proxy_pass http://127.0.0.1:50001; }
+    location / { proxy_pass ${TLS_RTC_AUTH_UPSTREAM}; }
   }
   server {
     listen 50012 ssl;
     listen [::]:50012 ssl;
     proxy_read_timeout 1h;              # 通话期间的 WebSocket
     proxy_send_timeout 1h;
-    location / { proxy_pass http://127.0.0.1:50002; }
+    location / { proxy_pass ${TLS_LIVEKIT_UPSTREAM}; }
   }
 }

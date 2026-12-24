@@ -40,6 +40,10 @@ class _LoginViewState extends ConsumerState<_LoginView> {
   String? _error;
 
   Future<void> _login() async {
+    if (_hs.text.trim().isEmpty) {
+      setState(() => _error = '请填写服务器地址');
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -81,6 +85,7 @@ class _LoginViewState extends ConsumerState<_LoginView> {
           const SizedBox(height: 12),
           ExpansionTile(
             title: const Text('服务器地址'),
+            initiallyExpanded: defaultHomeserver.isEmpty,
             tilePadding: EdgeInsets.zero,
             children: [
               TextField(controller: _hs, decoration: const InputDecoration(labelText: 'Matrix 服务器')),
