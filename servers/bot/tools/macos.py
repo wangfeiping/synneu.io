@@ -19,7 +19,7 @@ from PIL import Image
 from core import gateway
 from core.settings import STATE_DIR, WORK_DIR
 from policy import shell as shell_policy
-from tools import cells, looks, pointer
+from tools import cells, looks, numbers, pointer
 from tools.common import CONFIRM, SHELL, ToolResult, clip as _clip, run as _run, shell_risk, tool
 
 log = logging.getLogger("bot.macos")
@@ -247,6 +247,44 @@ def _clipboard(text: str | None = None, html: str = "") -> str:
     return text
 
 
+def _in_numbers(target: str) -> bool:
+    """说的是 Numbers，或者没说是哪个应用、最前面的窗口就是 Numbers。"""
+    if "numbers" in target.lower():
+        return True
+    wins = _windows()
+    return bool(wins) and any(n.startswith("numbers") for n in wins[0][0])
+
+
+def _numbers(target: str, do) -> ToolResult | None:
+    """直接读写 Numbers（tools/numbers.py），完成后截图给用户看。不是 Numbers、没有权限时返回 None，改用鼠标。"""
+    if not IS_MAC or not _in_numbers(target):
+        return None
+    with pointer._lock:
+        try:
+            _ensure_display()
+            _find("numbers")                 # 切到最前面，用户能看到变化
+            text = do()
+        except numbers.Unavailable as e:
+            log.warning("改用鼠标操作 Numbers：%s", e)
+            return None
+        except numbers.Failed as e:
+            text = f"没有完成：{e}"
+        time.sleep(.4)
+        return ToolResult(text, image_png=take_screenshot())
+
+
+@tool("读出 Numbers 表格现在的内容和公式。回答表格里的问题、说出计算结果之前都要先调用它，不要凭记忆回答：用户可能刚改过。", optional=("table",),
+      table={"type": "string", "description": "表格名称，例如“表格 1”。只有一个表格时不写"})
+def read_table(table: str = "") -> ToolResult:
+    if r := _mac_only():
+        return r
+    with pointer._lock:
+        try:
+            return ToolResult(_clip(numbers.read(table)))
+        except (numbers.Unavailable, numbers.Failed) as e:
+            return ToolResult(f"没有读到：{e}。可以用 screenshot(describe=true) 看画面。")
+
+
 @tool("输入文字：先点 target（输入框、单元格），再把文字粘贴进去。打字都用它。表格可以一次填一整片：列之间用制表符，行之间换行，"
       "target 写左上角的单元格，公式以 = 开头。不要用来输入密码。", risk=CONFIRM, optional=("target",),
       show=lambda a: f"在“{a.get('target') or '当前位置'}”输入：\n{str(a.get('text', ''))[:300]}",
@@ -261,6 +299,8 @@ def type_text(text: str, target: str = "") -> ToolResult:
     if "\t" not in text and "\n" not in text:
         text = text.replace("\\t", "\t").replace("\\n", "\n")
     at = looks.cell(target)
+    if at and (r := _numbers(target, lambda: numbers.write(cells.number(at[0]), int(at[1]), text))):
+        return r
     html = cells.paste_html(text, *at) if at and ("\t" in text or "\n" in text) else ""
     old = _clipboard()
     try:
@@ -290,7 +330,13 @@ def resize_cells(cells: str = "", right: int = 0, down: int = 0) -> ToolResult:
     right, down = (max(-600, min(600, int(v or 0))) for v in (right, down))
     if not (right or down):
         return ToolResult("没有调整：right、down 至少写一个")
-    return _mac_only() or pointer.resize_cells(cells, right, down)
+    if r := _mac_only():
+        return r
+    if which := looks.cells_in(cells) or list(pointer._resizing):
+        if r := _numbers("numbers", lambda: numbers.resize([(numbers.number(c), int(n)) for c, n in which], right, down)):
+            pointer.last_resized(which)
+            return r
+    return pointer.resize_cells(cells, right, down)
 
 
 @tool("精确滚动表格（Numbers）：rows 是向下几行（负数向上），cols 是向右几列（负数向左）。滚完目标行、列正好贴着表头。"
@@ -471,3 +517,26 @@ pointer.use(pointer.Backend(
     click=lambda x, y, button, count: _mouse(f"click {_at(x, y)} {('left', 'right', 'middle').index(button)} {count}"),
     drag=lambda x, y, x2, y2: _mouse(f"drag {_at(x, y)} {_at(x2, y2)}"),
     scroll=lambda x, y, dx, dy: _mouse(f"scroll {_at(x, y)} {dx} {dy}")))
+
+
+def _table_window(img: Image.Image) -> Image.Image:
+    """涂黑最前面的 Numbers 窗口以外的部分。"""
+    from tools import display
+    win = next((b for names, _, b in _windows() if any(n.startswith("numbers") for n in names) and b[2] > 500 and b[3] > 300), None)
+    _, screen = display.current()
+    if not win or not screen:
+        return img
+    left, top, w, h = screen["bounds"]
+    k = img.width / w
+    box = [round(v) for v in ((win[0] - left) * k, (win[1] - top) * k, (win[0] + win[2] - left) * k, (win[1] + win[3] - top) * k)]
+    box = (max(box[0], 0), max(box[1], 0), min(box[2], img.width), min(box[3], img.height))
+    if box[0] >= box[2] or box[1] >= box[3]:
+        return img
+    out = Image.new(img.mode, img.size)
+    out.paste(img.crop(box), box[:2])
+    return out
+
+
+if IS_MAC:
+    cells.window = _table_window
+    pointer.direct_select = lambda a, b: _numbers("", lambda: numbers.select(a, b))

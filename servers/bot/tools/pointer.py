@@ -59,6 +59,7 @@ _plan: list[Spot] = []                   # 最近一次定位的结果：点击�
 _planned_at = 0.0
 _tried: deque[tuple[str, float]] = deque(maxlen=8)   # 最近用鼠标点过的东西
 _resizing: list[tuple[str, str]] = []    # 正在调整大小的格子：接着说“再宽一点”时不用重复
+direct_select: Callable[[tuple[str, str], tuple[str, str]], ToolResult | None] | None = None   # 不用鼠标直接选中一片格子（macos.py），做不到返回 None
 _lock = threading.Lock()                 # 文字和通话可能同时来：一次做一件事
 
 
@@ -298,11 +299,16 @@ def scroll_table(rows: int, cols: int) -> ToolResult:
                           f"滚动了，但没有正好到位，可能已经到头。看画面确认：{now}{was}，目标是第 {goal[0]} 行、{cells.letters(goal[1])} 列。", image_png=_png(img))
 
 
+def last_resized(new: list[tuple[str, str]]) -> None:
+    """记住刚调整过的格子：接着说“再宽一点”时用。"""
+    _resizing[:] = new
+
+
 def _table(img: Image.Image | None = None):
     """（截图，行，列）；表格没选中时先点左上角。看不到表格返回 None。"""
     img = img or shot()
     a = cells.axes(img)
-    if not a and CONFIRM_MODE == "never" and not cells.labeled(img) and (p := locate(img, CORNER)):
+    if not a and CONFIRM_MODE == "never" and not cells.labeled(img) and (p := locate(cells.window(img), CORNER)):
         backend.click(*p, "left", 1)
         time.sleep(.8)
         img = shot()
@@ -441,7 +447,8 @@ def mouse_click(target: str, button: str = "left", double: bool = False) -> Tool
       start={**TARGET, "description": "要拖动的东西"}, end={**TARGET, "description": "拖到哪里"})
 def mouse_drag(start: str, end: str) -> ToolResult:
     if CONFIRM_MODE == "never" and (r := _rows(_name(start), _name(end))):
-        return select_rows(*r)
+        a, b = cell(_name(start)), cell(_name(end))
+        return a and b and direct_select and direct_select(a, b) or select_rows(*r)
     return _act([start, end], lambda s: backend.drag(s[0].x, s[0].y, s[1].x, s[1].y), f"已把“{_name(start)}”拖到“{_name(end)}”",
                 "现在用同样的参数再调用一次 mouse_drag，系统会请用户确认。")
 

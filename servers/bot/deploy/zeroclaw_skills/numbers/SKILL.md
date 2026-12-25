@@ -1,7 +1,7 @@
 ---
 name: numbers
-description: 用鼠标操作 Mac 上的 Numbers 表格：新建表格、填数据和公式、修改单元格、滚动到指定行列、调整列宽行高、插入图表、加工作表、保存、导出 Excel / PDF / CSV。用户提到表格、Numbers、做账、统计、画图表时使用。
-version: "0.2.0"
+description: 操作 Mac 上的 Numbers 表格：新建表格、读出内容、填数据和公式、修改单元格、回答表格里的问题、滚动到指定行列、调整列宽行高、插入图表、加工作表、保存、导出 Excel / PDF / CSV。用户提到表格、Numbers、做账、统计、画图表时使用。
+version: "0.3.0"
 author: synneu
 license: MIT
 category: productivity
@@ -9,7 +9,7 @@ category: productivity
 
 # Numbers 表格
 
-用 desktop 的工具操作：`open_app`、`type_text`（填内容）、`menu_click`（菜单）、`scroll_table`（精确滚动）、`resize_cells`（列宽、行高）、`mouse_click`、`mouse_drag`、`screenshot`。
+用 desktop 的工具操作：`open_app`、`read_table`（读内容）、`type_text`（填内容）、`menu_click`（菜单）、`scroll_table`（精确滚动）、`resize_cells`（列宽、行高）、`mouse_click`、`mouse_drag`、`screenshot`。
 菜单里有的功能优先用 `menu_click`，一次写完整条路径，比一层一层点又快又准。
 target 照抄下面“”里的说法：程序认得这些名称，会自动补上图标的外观。每一步看结果里的“看画面确认”，生效了再做下一步。
 
@@ -18,6 +18,10 @@ target 照抄下面“”里的说法：程序认得这些名称，会自动补�
 1. `open_app`，name 写 `Numbers Creator Studio`。
 2. 出现“选取模板”：点“Numbers 模板里的“空白”模板”，再点“Numbers 的“创建”按钮”。出现的是文件列表就点“新建文稿”；已经有打开的表格，就用 `menu_click`，path 写 `文件 > 新建…`。
 3. 新表格是 22 行 7 列，第 1 行和 A 列是灰色的表头。
+
+## 回答问题（先读再说）
+
+用户问表格里的内容，例如“哪个季度结余最多”“合计多少”，先调用 `read_table`，照读出来的数字回答。刚刚改过、填过也要重新读：公式的结果会变。不要用前面对话里的数字，也不要看截图猜。
 
 ## 填内容（最重要：一次填完，不要一格一格填）
 
@@ -33,7 +37,8 @@ target 照抄下面“”里的说法：程序认得这些名称，会自动补�
 - 空的格子也要留制表符。第 1 行是标题，数据从第 2 行开始，公式里的行号照这个算。
 - 改一个格子：target 写那个格子，例如“Numbers 的 B3 单元格”，text 写新内容，会覆盖原来的。
 - 格子不在画面里也可以直接写，例如“Numbers 的 L33 单元格”，程序会自动滚动过去。
-- 一次粘贴的表格比画面大时，结果可能说“没有达到目的”，因为有几列在画面外。先用 `scroll_table` 看看，不要重复粘贴。
+- 写在最前面的那个 Numbers 窗口、当前的工作表里。结果会说写到了哪个文稿、哪张工作表，和用户要的不一样就告诉用户。
+- 结果写着“已从表格里读回来核对，内容正确”就是写好了，不要再写一遍。写着“没有回应，可能有对话框挡着”时，先用 `screenshot(describe=true)` 看，处理完对话框，再用 `read_table` 核对有没有写进去。
 - 改错了：`menu_click`，path 写 `编辑 > 撤销`。
 
 ## 滚动到指定的行、列
@@ -59,7 +64,7 @@ target 照抄下面“”里的说法：程序认得这些名称，会自动补�
 ## 插入图表
 
 1. 先填不带“合计”的数据，合计会被画成一根柱子。刚用 `type_text` 填完时，这片数据还选中着，直接做第 2 步。
-   如果没有选中：`mouse_drag` 从“Numbers 的 A1 单元格”到最后一行数据的单元格，会选中这几整行（不要先单独点行号）。结果写着“已选中第 1–4 行”才做第 2 步。
+   如果没有选中：`mouse_drag` 从“Numbers 的 A1 单元格”到最后一行数据的单元格，会选中这一片（不要先单独点行号）。结果写着“已选中”才做第 2 步。
 2. `menu_click`，path 写 `插入 > 图表 > 二维柱形图`（或“二维条形图”“二维折线图”“二维饼图”）。
 3. 图表出现后再用 `type_text` 补上合计行。
 

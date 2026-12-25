@@ -134,8 +134,14 @@ class Axis:
         return self.first + next(i for i, b in enumerate(self.bands) if b[1] > self.edge + 3)
 
 
+def window(img: Image.Image) -> Image.Image:
+    """只留下表格所在的窗口，其余涂黑（macos.py 会换成真正的实现）：窗口重叠时，不要读到后面那个窗口的行号。"""
+    return img
+
+
 def axes(img: Image.Image) -> tuple[Axis, Axis] | None:
     """（行，列）。行号和列标的位置由像素找，念出中间一格的数字、字母来确定序号。表格没选中时返回 None。"""
+    img = window(img)
     g = _gray(img)
     r = _strip(_labels(img, 0), 6)
     if not r:
@@ -207,6 +213,7 @@ def _edge(line: np.ndarray, start: int) -> int | None:
 
 def labeled(img: Image.Image) -> bool:
     """画面上有没有行号栏（表格选中了才有）：念得出连续的数字才算，表格自己的 A 列不算。"""
+    img = window(img)
     if not (r := _strip(_labels(img, 0), 6)):
         return False
     x, rb = r

@@ -27,7 +27,8 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 | `mouse_move` / `mouse_scroll` | 移动鼠标、滚动 | 否 |
 | `mouse_click` / `mouse_drag` | 单击、双击、右键、拖动；先发标出位置的截图 | **是，每次** |
 | `type_text` / `menu_click` | 把文字或整张表粘贴到指定位置；按路径点菜单，例如“插入 > 图表 > 二维柱形图” | **是，每次** |
-| `resize_cells` | 拖分隔线调整 Numbers 的列宽、行高；可以接着说“再宽一点” | **是，每次** |
+| `read_table` | 读出 Numbers 表格的内容和公式 | 否 |
+| `resize_cells` | 调整 Numbers 的列宽、行高；可以接着说“再宽一点” | **是，每次** |
 | `scroll_table` | Numbers 精确滚动几行、几列 | 否 |
 | `set_volume` / `notify` | 调音量、发系统通知 | 否 |
 
@@ -66,6 +67,7 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
    |---|---|
    | **本地网络（Local Network）** | **必需**：连接 Ubuntu 上的 Matrix / LiveKit / 模型网关。macOS 15+ 不授予时日志里是 `No route to host`（通过 SSH 手动运行不受限制，所以手动测试正常而 launchd 服务连不上）。授予后执行 `launchctl kickstart -k gui/$(id -u)/io.synneu.macbot.text`（voice 同理）重启 |
    | 自动化（Automation）→ 终端 | `run_shell` 在“终端”窗口里执行命令（能看到命令和输出，需要时可以在窗口里输入密码）；未授权时退回后台执行。`.env` 设 `SHOW_TERMINAL=off` 可关闭 |
+   | 自动化（Automation）→ Numbers | 直接读写 Numbers（`read_table`、`type_text` 填单元格、`resize_cells`），写完读回来核对；未授权时改用鼠标，`read_table` 不可用 |
    | 自动化（Automation）→ System Events 等 | AppleScript 控制其他应用、`quit_app`、`list_apps`、`system_status` 里的“最前面的应用” |
    | 辅助功能（Accessibility；macOS 27 改名为“系统与App保护覆盖”） | 允许 **Synneu Mouse**：`mouse_*` 操作鼠标。macOS 27：点 ＋ → 最近请求里的 Synneu Mouse → **覆盖系统保护**（不要点“选取App”，那样只能控制指定的 App）。不要允许 `sshd-keygen-wrapper`。允许 `python3.12`（可选）：System Events 输入文字和按键 |
    | 屏幕录制（Screen Recording，“录屏与系统录音”） | `screenshot`、通话中“看屏幕”。允许后重启：`launchctl kickstart -k gui/$(id -u)/io.synneu.macbot.voice`（text 同理） |

@@ -351,6 +351,7 @@ def test_looks_used_for_finding_and_checking(screen, monkeypatch):
 
 def test_type_text(screen, monkeypatch):
     from tools import macos
+    monkeypatch.setattr(macos, "_numbers", lambda *a: None)      # 只测鼠标；直接写入见 test_numbers.py
     board = ["用户原来的"]
 
     def clip(text=None, html=""):
