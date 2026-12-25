@@ -135,6 +135,7 @@ services:
       OLLAMA_URL: ${OLLAMA_URL:-}
       REFLEX_URL: ${REFLEX_URL:-}
       SPEECH_URL: ${SPEECH_URL:-}
+      QWEN_TTS_URL: ${QWEN_TTS_URL:-}
       OMNI_URL: ${OMNI_URL:-}
       ANTHROPIC_URL: ${ANTHROPIC_URL:-}
       STATE_DIR: /state
@@ -154,6 +155,8 @@ services:
       QWEN_MODEL: ${QWEN_MODEL:-}
       VOICE_LLM_PROVIDER: ${VOICE_LLM_PROVIDER:-}
       VOICE_LLM_MODEL: ${VOICE_LLM_MODEL:-}
+      TTS_MODEL: ${TTS_MODEL:-}
+      TTS_SPEAKER_ID: ${TTS_SPEAKER_ID:-}
       CLAUDE_MODEL: ${CLAUDE_MODEL:-}
       CLAUDE_TOKENS_PER_DAY: ${CLAUDE_TOKENS_PER_DAY:-}
     volumes:
@@ -205,6 +208,30 @@ services:
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8092/health"]
       interval: 10s
+      retries: 60
+
+  # ── 语音合成 Qwen3-TTS（可选，docker compose --profile qwen-tts up -d qwen-tts）──
+  # 中英日韩等 10 种语言，跑在 AMD GPU 上，约占 4 GB。模型文件：./scripts/download-qwen-tts.sh（约 2.3 GB）
+  qwen-tts:
+    profiles: [qwen-tts]
+    build: ./qwen-tts
+    restart: unless-stopped
+    devices: [/dev/dri]
+    group_add: ["${VIDEO_GID:-44}", "${RENDER_GID:-992}"]
+    command: >-
+      --model /models/Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf
+      --mmproj /models/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf
+      --alias qwen3-tts
+      --host 0.0.0.0 --port 8093
+      --gpu-layers 999
+      --ctx-size 4096 --parallel 1
+    volumes:
+      - ./data/models/qwen3-tts:/models:ro
+    ports:
+      - "127.0.0.1:8093:8093"   # 只给本机的 model-gateway 用
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]   # 预热完成
+      interval: 5s
       retries: 60
 
   # ── AI 账号 ──────────────────────────────────────────────────────

@@ -15,6 +15,10 @@ providers:
   speech:
     type: openai
     base_url: "${SPEECH_URL:-http://127.0.0.1:8091/v1}"
+  qwen-tts:
+    type: openai                 # Qwen3-TTS，compose 的 qwen-tts 服务（可选）
+    base_url: "${QWEN_TTS_URL:-http://127.0.0.1:8093/v1}"
+    max_concurrency: 1           # 一次只能合成一句，其余排队
   anthropic:
     type: anthropic
     base_url: "${ANTHROPIC_URL:-https://api.anthropic.com}"
@@ -34,14 +38,17 @@ models:
   vision: {provider: ollama, model: "${VISION_MODEL:-qwen3-vl:32b}"}
   claude: {provider: anthropic, model: "${CLAUDE_MODEL:-claude-opus-5-5}", defaults: {reasoning_effort: medium}}
   stt: {provider: speech, model: sense-voice, kind: stt}
-  tts: {provider: speech, model: kokoro, kind: tts}
+  tts: {alias: "${TTS_MODEL:-kokoro}"}      # kokoro 或 qwen-tts，在 .env 里切换
   duplex: {provider: omni, model: minicpm-o-4.5, kind: duplex}
   # 实际模型名也能直接用（Mac 上的 ZeroClaw 和旧配置在用）
   "qwen3.5:9b": {provider: ollama, model: "qwen3.5:9b"}
   "qwen3.5:35b": {provider: ollama, model: "qwen3.5:35b"}
   "qwen3-vl:32b": {provider: ollama, model: "qwen3-vl:32b"}
   sense-voice: {provider: speech, model: sense-voice, kind: stt}
-  kokoro: {provider: speech, model: kokoro, kind: tts}
+  # voice：Kokoro 的说话人编号
+  kokoro: {provider: speech, model: kokoro, kind: tts, defaults: {voice: "${TTS_SPEAKER_ID:-50}"}}
+  # lang: auto = 按文字判断中/英/日/韩。speaker_ref：模仿这段录音的声音（现在是 Kokoro 50 号），换音色就换这个文件。seed 固定，各句声音才一致
+  qwen-tts: {provider: qwen-tts, model: qwen3-tts, kind: tts, defaults: {lang: auto, stream_format: audio, seed: 7, speaker_ref: voices/default.wav}}
 
 # ── 调用方：每个一个令牌；没有设置令牌的不启用 ─────────────────
 # models：允许使用的模型。paid_tokens_per_day：付费模型每天的 token 上限（输入 + 输出），默认 0 = 不能用付费模型
@@ -51,6 +58,6 @@ clients:
   voice-agent: {token: "${GATEWAY_TOKEN_VOICE:-}", models: [voice-chat, stt, tts], priority: realtime}
   duplex-agent: {token: "${GATEWAY_TOKEN_DUPLEX:-}", models: [stt, duplex], priority: realtime}
   ubuntu: {token: "${GATEWAY_TOKEN_UBUNTU:-}", models: [chat-default, voice-chat, vision, stt, tts], agent_host: ubuntu}
-  mac: {token: "${MODEL_GATEWAY_TOKEN:-}", models: [chat-default, voice-chat, vision, stt, tts, "qwen3.5:9b", "qwen3.5:35b", "qwen3-vl:32b", sense-voice, kokoro], agent_host: mac}
+  mac: {token: "${MODEL_GATEWAY_TOKEN:-}", models: [chat-default, voice-chat, vision, stt, tts, "qwen3.5:9b", "qwen3.5:35b", "qwen3-vl:32b", sense-voice, kokoro, qwen-tts], agent_host: mac}
   # 你自己的程序和命令行（scripts/agent.py）。mac.claude 用的是用户本人的 Claude 订阅：只能给本人用，不要加给其他调用方
   personal: {token: "${GATEWAY_TOKEN_PERSONAL:-}", models: [chat-default, vision, stt, tts], agents: [mac.zeroclaw, mac.claude, ubuntu.local]}
