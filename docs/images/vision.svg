@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 470" width="920" height="470" role="img" aria-labelledby="t">
+  <title id="t">远期目标：A 和 B 各有一个 Tailscale 虚拟私人网络，手机、电脑可直连自己的节点，也可经 synneu.io 中转</title>
+  <style>
+    text { font: 15px "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #1f2937; text-anchor: middle }
+    .s { font-size: 13px } .t { font-weight: 600 }
+    rect, .item { stroke-width: 1.2 }
+    .net { fill: #eff6ff; stroke: #60a5fa; stroke-dasharray: 6 4 }
+    .node { fill: #f0fdf4; stroke: #4ade80 } .acc { fill: #fff; stroke: #cbd5e1 }
+    .item { fill: #eef2ff; stroke: #818cf8 } .hub { fill: #fff7ed; stroke: #fb923c; stroke-width: 2 }
+    .lb { fill: #fff; stroke: #e2e8f0; stroke-width: 1 }
+    .link, .thin { fill: none; stroke: #334155; stroke-width: 2.4; marker-start: url(#a); marker-end: url(#a) }
+    .thin { stroke-width: 1.6 }
+  </style>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker></defs>
+  <rect width="920" height="470" rx="10" fill="#fff"/>
+
+  <!-- A -->
+  <rect class="net" x="10" y="10" width="315" height="450" rx="10"/>
+  <text class="t" x="167" y="35">A 的 Tailscale 虚拟私人网络</text>
+  <rect class="item" x="40" y="55" width="200" height="60" rx="8"/>
+  <text x="140" y="90">A 的手机、电脑</text>
+  <rect class="node" x="25" y="230" width="285" height="215" rx="8"/>
+  <text class="t" x="167" y="253">A 的私人节点（防火墙内）</text>
+  <rect class="acc" x="40" y="268" width="158" height="164" rx="8"/>
+  <text x="119" y="288">账户</text>
+  <rect class="item" x="52" y="298" width="134" height="34" rx="5"/>
+  <text class="s" x="119" y="320">A 私人账户</text>
+  <rect class="item" x="52" y="341" width="134" height="34" rx="5"/>
+  <text class="s" x="119" y="363">AI 1 独立账户</text>
+  <rect class="item" x="52" y="384" width="134" height="34" rx="5"/>
+  <text class="s" x="119" y="406">AI 2 独立账户...</text>
+  <path class="item" d="M228 325v60a36 10 0 0 0 72 0v-60"/><ellipse class="item" cx="264" cy="325" rx="36" ry="10"/>
+  <text class="s" x="264" y="357">隐私数据</text>
+  <text class="s" x="264" y="375">加密存储</text>
+  <path class="thin" d="M201 355H225"/>
+  <path class="link" d="M100 119V226"/>
+  <rect class="lb" x="69" y="162" width="62" height="20" rx="3"/>
+  <text class="s" x="100" y="176.5">加密直连</text>
+  <path class="link" d="M244 85H366"/>
+  <rect class="lb" x="274" y="75" width="62" height="20" rx="3"/>
+  <text class="s" x="305" y="89.5">只传密文</text>
+  <path class="link" d="M225 226V185Q225 175 235 175H366"/>
+  <rect class="lb" x="274" y="156" width="62" height="38" rx="3"/>
+  <text class="s" x="305" y="170.5">主动连接</text>
+  <text class="s" x="305" y="188.5">只传密文</text>
+
+  <!-- B -->
+  <rect class="net" x="595" y="10" width="315" height="450" rx="10"/>
+  <text class="t" x="753" y="35">B 的 Tailscale 虚拟私人网络</text>
+  <rect class="item" x="680" y="55" width="200" height="60" rx="8"/>
+  <text x="780" y="90">B 的手机、电脑</text>
+  <rect class="node" x="610" y="230" width="285" height="215" rx="8"/>
+  <text class="t" x="753" y="253">B 的私人节点（防火墙内）</text>
+  <rect class="acc" x="722" y="268" width="158" height="164" rx="8"/>
+  <text x="801" y="288">账户</text>
+  <rect class="item" x="734" y="298" width="134" height="34" rx="5"/>
+  <text class="s" x="801" y="320">B 私人账户</text>
+  <rect class="item" x="734" y="341" width="134" height="34" rx="5"/>
+  <text class="s" x="801" y="363">AI 1 独立账户</text>
+  <rect class="item" x="734" y="384" width="134" height="34" rx="5"/>
+  <text class="s" x="801" y="406">AI 2 独立账户...</text>
+  <path class="item" d="M620 325v60a36 10 0 0 0 72 0v-60"/><ellipse class="item" cx="656" cy="325" rx="36" ry="10"/>
+  <text class="s" x="656" y="357">隐私数据</text>
+  <text class="s" x="656" y="375">加密存储</text>
+  <path class="thin" d="M719 355H695"/>
+  <path class="link" d="M820 119V226"/>
+  <rect class="lb" x="789" y="162" width="62" height="20" rx="3"/>
+  <text class="s" x="820" y="176.5">加密直连</text>
+  <path class="link" d="M676 85H554"/>
+  <rect class="lb" x="584" y="75" width="62" height="20" rx="3"/>
+  <text class="s" x="615" y="89.5">只传密文</text>
+  <path class="link" d="M695 226V185Q695 175 685 175H554"/>
+  <rect class="lb" x="584" y="156" width="62" height="38" rx="3"/>
+  <text class="s" x="615" y="170.5">主动连接</text>
+  <text class="s" x="615" y="188.5">只传密文</text>
+
+  <!-- synneu.io -->
+<rect class="hub" x="370" y="55" width="180" height="150" rx="8"/><text class="t" x="460" y="92">synneu.io</text>
+  <text x="460" y="122">节点登记、查找</text>
+  <text x="460" y="146">中转密文</text>
+  <text x="460" y="170">无法解密</text>
+</svg>

@@ -66,51 +66,7 @@ App 里还有一个独立的 **OpenClaw** 入口，用来连接你自己的 Open
 
 每个人都可以部署自己的通信节点，聊天记录和隐私数据只存在自己的节点上。节点在 synneu.io 登记，通过它找到其他人的节点并中转加密数据，实现**人与人、人与 AI、AI 与 AI** 的端到端加密通信。
 
-```mermaid
-%%{init: {"flowchart": {"rankSpacing": 35, "subGraphTitleMargin": {"top": 4, "bottom": 14}}}}%%
-flowchart TB
-    subgraph bt["B 的 Tailscale 虚拟私人网络"]
-        bh["B 的手机、电脑"]
-        subgraph bn["B 的私人节点（防火墙内）"]
-            direction TB
-            subgraph bai["账户"]
-                direction TB
-                b1["B 私人账户"]
-                b2["AI 1 独立账户"]
-                b3["AI 2 独立账户..."]
-                b1 ~~~ b2 ~~~ b3
-            end
-            bd[("隐私数据<br/>加密存储")]
-            bai <--> bd
-        end
-    end
-
-    reg["synneu.io<br/>节点登记、查找<br/>中转密文<br/>无法解密"]
-
-    subgraph at["A 的 Tailscale 虚拟私人网络"]
-        ah["A 的手机、电脑"]
-        subgraph an["A 的私人节点（防火墙内）"]
-            direction TB
-            subgraph aai["账户"]
-                direction TB
-                a1["A 私人账户"]
-                a2["AI 1 独立账户"]
-                a3["AI 2 独立账户..."]
-                a1 ~~~ a2 ~~~ a3
-            end
-            ad[("隐私数据<br/>加密存储")]
-            aai <--> ad
-        end
-    end
-
-
-    ah <==>|"加密直连"| an
-    ah <==>|"只传密文"| reg
-    reg <==>|"主动连接<br/>只传密文"| an
-    bh <==>|"只传密文"| reg
-    reg <==>|"主动连接<br/>只传密文"| bn
-    bh <==>|"加密直连"| bn
-```
+![A 和 B 各有一个 Tailscale 虚拟私人网络，手机、电脑可直连自己的节点，也可经中间的 synneu.io 中转](docs/images/vision.svg)
 
 - **手机和电脑**：在节点之外，是人使用的终端。有两种连接方式，都是加密的：
   - 通过 Tailscale 直接连接自己的节点，不经过 synneu.io。
