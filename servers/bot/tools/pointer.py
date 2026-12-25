@@ -60,6 +60,7 @@ _planned_at = 0.0
 _tried: deque[tuple[str, float]] = deque(maxlen=8)   # 最近用鼠标点过的东西
 _resizing: list[tuple[str, str]] = []    # 正在调整大小的格子：接着说“再宽一点”时不用重复
 direct_select: Callable[[tuple[str, str], tuple[str, str]], ToolResult | None] | None = None   # 不用鼠标直接选中一片格子（macos.py），做不到返回 None
+ROW = .0222                              # 菜单里一行的高度（占屏幕高度）
 _lock = threading.Lock()                 # 文字和通话可能同时来：一次做一件事
 
 
@@ -202,23 +203,57 @@ def _same(item: str, read: str) -> bool:
     return a.lower() == b.lower() or a in ("撤销", "重做") and b.startswith(a)
 
 
+def _bar(img: Image.Image, name: str) -> tuple[float, float] | None:
+    """菜单栏里的一个菜单。整张截图里字太小，漏看了就把菜单栏放大再找一次。"""
+    want = f"菜单栏的“{name}”菜单"
+    if (p := locate(img, want)) and p[1] <= .05:
+        return p
+    w, h = int(img.width * .5), int(img.height * .1)
+    if p := locate(img.crop((0, 0, w, h)).resize((w * 2, h * 2), Image.LANCZOS), want):
+        p = p[0] * .5, p[1] * .1
+        return p if p[1] <= .05 and _same(name, verify.word(img, *p)) else None
+    return None
+
+
+def _item(img: Image.Image, up: str, item: str, left: int = 0) -> tuple[tuple[float, float] | None, str]:
+    """菜单里的一项（位置，念出来的文字）。看图常常偏一行，念出来不对就看看上下两行。"""
+    if not (p := locate(img, f"“{up}”菜单里的“{item}”")):
+        return None, ""
+    first = ""
+    for dy in (0, -ROW, ROW):
+        read = verify.line(img, p[0], p[1] + dy, left)
+        if _same(item, read):
+            return (p[0], p[1] + dy), read
+        first = first or read
+    return None, first
+
+
 def _menu(path: list[str], ready: Callable[[], None] = lambda: None) -> str:
     """依次点菜单栏里的各级菜单；ready 在点最后一项之前调用。返回失败的原因，成功是空的。"""
-    bar = locate(shot(), f"菜单栏的“{path[0]}”菜单")
-    if not bar or bar[1] > .05:
+    before = shot()
+    if not (bar := _bar(before, path[0])):
         return f"最前面的应用没有“{path[0]}”菜单。"
     backend.click(*bar, "left", 1)
     for up, item in zip(path, path[1:]):
-        time.sleep(.8)
-        img = shot()
-        p = locate(img, f"“{up}”菜单里的“{item}”")
-        if not p or not _same(item, read := verify.line(img, *p)):
-            log.info("menu %s > %s: %s %s", up, item, p, p and read)
+        for wait in (.8, 1.5):              # 有的应用菜单出来得慢（Final Cut Pro），没找到就再看一次
+            time.sleep(wait)
+            img = shot()
+            box = verify.diff(before, img)      # 和打开前不一样的地方就是菜单
+            p, read = _item(img, up, item, box[0] if box and box[0] < bar[0] * img.width else 0)
+            if p:
+                break
+        else:
+            log.info("menu %s > %s: %s %s", up, item, p, read)
             backend.click(*bar, "left", 1)      # 关掉菜单
-            return f"在“{up}”菜单里没有找到“{item}”。"
+            return f"在“{up}”菜单里没有找到“{item}”，也可能是灰色的、现在不能用。"
+        if item.startswith("撤销") and "导入" in read and "导入" not in item:
+            backend.click(*bar, "left", 1)
+            return f"现在能撤销的只有“{read}”，点了会删掉刚导入的整个项目，之后没有别的改动可以撤销。"
         if item == path[-1]:
             ready()
-        backend.click(*p, "left", 1)
+            backend.click(*p, "left", 1)
+        else:
+            backend.move(*p)                # 停在上面就会展开下一级；再点一下，有的应用（Final Cut Pro）反而会收起来
     return ""
 
 

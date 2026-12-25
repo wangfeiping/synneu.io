@@ -27,6 +27,8 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 | `mouse_move` / `mouse_scroll` | 移动鼠标、滚动 | 否 |
 | `mouse_click` / `mouse_drag` | 单击、双击、右键、拖动；先发标出位置的截图 | **是，每次** |
 | `type_text` / `menu_click` | 把文字或整张表粘贴到指定位置；按路径点菜单，例如“插入 > 图表 > 二维柱形图” | **是，每次** |
+| `list_media` | 列出“影片”文件夹里的视频、音频、图片和时长 | 否 |
+| `make_video` | 用 Final Cut Pro 做视频项目：片段、字幕、转场、配乐一次排好（导入 FCPXML，放在资源库 `~/Movies/synneu.fcpbundle`） | **是，每次** |
 | `read_table` | 读出 Numbers 表格的内容和公式 | 否 |
 | `resize_cells` | 调整 Numbers 的列宽、行高；可以接着说“再宽一点” | **是，每次** |
 | `scroll_table` | Numbers 精确滚动几行、几列 | 否 |

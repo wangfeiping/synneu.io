@@ -29,7 +29,7 @@ def screen(monkeypatch):
     monkeypatch.setattr(pointer.time, "sleep", lambda _: None)
     monkeypatch.setattr(pointer.verify, "spot", lambda img, x, y, t: s.right(x, y, t))
     monkeypatch.setattr(pointer.verify.gateway, "ask_image_sync", lambda *_, **__: '{"change": "按钮按下去了", "ok": true}')
-    monkeypatch.setattr(pointer.verify, "line", lambda img, x, y: next((k.split("里的")[1] for k, v in s.found.items() if v == (x, y) and "里的" in k), ""))
+    monkeypatch.setattr(pointer.verify, "line", lambda img, x, y, left=0: next((k.split("里的")[1] for k, v in s.found.items() if v == (x, y) and "里的" in k), ""))
     s.right = lambda x, y, t: (True, t)
     pointer._plan.clear()
     return s
@@ -470,10 +470,24 @@ def test_menu(screen, monkeypatch):
     screen.found |= {"菜单栏的“插入”菜单": (.1, .01), "“插入”菜单里的“图表”": (.1, .2), "“图表”菜单里的“二维饼图”": (.2, .3)}
     clicks = lambda: [d[1:3] for d in screen.done if d[0] == "click"]
     assert tools.needs_confirmation("menu_click", {"path": "插入 > 图表"})
-    assert "已点菜单" in run("menu_click", approved=True, path="插入 > 图表 > 二维饼图").text and clicks() == [(.1, .01), (.1, .2), (.2, .3)]
+    assert "已点菜单" in run("menu_click", approved=True, path="插入 > 图表 > 二维饼图").text and clicks() == [(.1, .01), (.2, .3)] and ("move", .1, .2) in screen.done   # 中间一级只停在上面
     screen.done.clear()
-    assert "没有找到“三维”" in run("menu_click", approved=True, path="插入 > 图表 > 三维").text and clicks() == [(.1, .01), (.1, .2), (.1, .01)]
+    assert "没有找到“三维”" in run("menu_click", approved=True, path="插入 > 图表 > 三维").text and clicks() == [(.1, .01), (.1, .01)]
     assert "至少要两级" in run("menu_click", approved=True, path="文件").text
+
+
+def test_menu_never_undoes_an_import(screen, monkeypatch):
+    """“撤销”那一行会写明撤销什么：是“撤销导入 XML”就不点，否则整个项目会消失。"""
+    from tools import macos
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    screen.found |= {"菜单栏的“编辑”菜单": (.1, .01), "“编辑”菜单里的“撤销”": (.1, .05), "“编辑”菜单里的“撤销导入 XML”": (.1, .05)}
+    clicks = lambda: [d[1:3] for d in screen.done if d[0] == "click"]
+    monkeypatch.setattr(pointer.verify, "line", lambda *a: "撤销导入 XML")
+    assert "删掉刚导入的整个项目" in run("menu_click", approved=True, path="编辑 > 撤销").text and clicks() == [(.1, .01), (.1, .01)]
+    screen.done.clear()
+    assert "已点菜单" in run("menu_click", approved=True, path="编辑 > 撤销导入 XML").text and clicks()[-1] == (.1, .05)     # 写明了就可以
+    monkeypatch.setattr(pointer.verify, "line", lambda *a: "撤销切割")
+    assert "已点菜单" in run("menu_click", approved=True, path="编辑 > 撤销").text
 
 
 def test_menu_text():

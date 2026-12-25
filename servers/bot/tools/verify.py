@@ -59,12 +59,19 @@ def spot(img: Image.Image, x: float, y: float, target: str) -> tuple[bool, str]:
     return _json(gateway.ask_image_sync(_png(c), SPOT.format(target), temperature=0), "match")
 
 
-def line(img: Image.Image, x: float, y: float) -> str:
-    """念出归一化坐标那一行的文字（菜单项）。"""
+def line(img: Image.Image, x: float, y: float, left: int = 0) -> str:
+    """念出归一化坐标那一行的文字（菜单项）。left 是菜单的左边缘：不要把旁边窗口里露出来的字也念进去。"""
     px, py, w, h = x * img.width, y * img.height, img.width * .075, img.height * .0115
-    c = img.crop((int(max(px - w, 0)), int(max(py - h, 0)), int(px + w), int(py + h)))
+    c = img.crop((int(max(px - w, left, 0)), int(max(py - h, 0)), int(px + w), int(py + h)))
     return gateway.ask_image_sync(_png(c.resize((c.width * 4, c.height * 4), Image.LANCZOS)),
                                   "这是菜单里的一行。照原样写出这一项的文字，不要快捷键和图标。只输出文字。", temperature=0).strip()
+
+
+def word(img: Image.Image, x: float, y: float) -> str:
+    """念出菜单栏里这个位置的菜单名。"""
+    px, py, w, h = x * img.width, y * img.height, img.width * .013, img.height * .0125
+    c = img.crop((int(max(px - w, 0)), int(max(py - h, 0)), int(px + w), int(py + h)))
+    return gateway.ask_image_sync(_png(c.resize((c.width * 6, c.height * 6), Image.LANCZOS)), "写出图片正中间的那个词。只输出文字。", temperature=0).strip()
 
 
 def diff(a: Image.Image, b: Image.Image) -> tuple[int, int, int, int] | None:

@@ -19,7 +19,7 @@ from PIL import Image
 from core import gateway
 from core.settings import STATE_DIR, WORK_DIR
 from policy import shell as shell_policy
-from tools import cells, looks, numbers, pointer
+from tools import cells, finalcut, looks, numbers, pointer, verify
 from tools.common import CONFIRM, SHELL, ToolResult, clip as _clip, run as _run, shell_risk, tool
 
 log = logging.getLogger("bot.macos")
@@ -155,6 +155,8 @@ def open_app(name: str) -> ToolResult:
         return r
     _ensure_display()
     code, out = _run(["open", "-a", name])
+    if code and name.strip() and len(apps := [a for a in os.listdir("/Applications") if a.lower().startswith(name.strip().lower()) and a.endswith(".app")]) == 1:
+        code, out = _run(["open", "-a", f"/Applications/{apps[0]}"])      # 例如“Final Cut Pro”实际叫“Final Cut Pro Creator Studio”
     if code == 0:
         _keep_on_target()
     return ToolResult("已打开 " + name if code == 0 else f"打开失败：{_clip(out)}")
@@ -308,6 +310,98 @@ def type_text(text: str, target: str = "") -> ToolResult:
     finally:
         if old:
             _clipboard(old)               # 还原用户剪贴板里的文字
+
+
+def _later(img: Image.Image) -> bool:
+    """Final Cut 重启后会弹出“接收通知”的窗口，挡住一切操作。只有读出来确实是“以后”才点。"""
+    if p := pointer.locate(img, "屏幕中央弹窗里的“以后”按钮"):
+        for dy in (0, .02, -.02):       # 常常定位到“继续”和“以后”之间的空隙
+            if verify.line(img, p[0], p[1] + dy).strip(" 。“”") == "以后":
+                pointer.backend.click(p[0], p[1] + dy, "left", 1)
+                time.sleep(1.5)
+                return True
+    return False
+
+
+def _timeline_title(img: Image.Image) -> str:
+    """时间线正上方写的项目名称。只看那一条：上面预览窗口也写着名称，但那只是浏览器里选中的项目。"""
+    w, h = img.size
+    c = img.crop((int(w * .38), int(h * .5), int(w * .62), int(h * .525)))
+    title = gateway.ask_image_sync(pointer._png(c.resize((c.width * 3, c.height * 3), Image.LANCZOS)),
+                                   "照原样写出图片里的文字（项目名称和时长）。只输出文字；没有文字就输出“无”。", temperature=0)
+    return re.sub(r"\s+[\d:;]{4,}\s*$", "", title).strip()
+
+
+def _open_project(name: str, img: Image.Image) -> tuple[bool, Image.Image]:
+    """双击刚导入的项目。导入后会选中它的事件，里面只有这一个项目，缩略图总在搜索框左端的下面；按名称找会点到左边栏的同名事件。"""
+    try:
+        for _ in range(3):
+            if p := pointer.locate(img, "Final Cut Pro 浏览器顶部搜索框左端的放大镜图标"):
+                pointer.backend.click(p[0] + .025, p[1] + .08, "left", 2)
+                time.sleep(2.5)
+                img = pointer.shot()
+            title = _timeline_title(img)
+            log.info("timeline title: %s", title)
+            if "".join(title.split()) == "".join(name.split()):
+                return True, img
+            if _later(img):
+                img = pointer.shot()
+    except Exception as e:
+        log.warning("open project: %s", e)
+    return False, img
+
+
+@tool("列出文件夹里的视频、音频、图片和各自的时长。做视频之前先调用它，拿到准确的文件名。", optional=("folder",),
+      folder={"type": "string", "description": "文件夹，不写就是用户的“影片”文件夹；也可以写其中的子文件夹名"})
+def list_media(folder: str = "") -> ToolResult:
+    if r := _mac_only():
+        return r
+    try:
+        return ToolResult(_clip(finalcut.listing(folder)))
+    except (finalcut.Bad, OSError) as e:
+        return ToolResult(f"没有列出：{e}")
+
+
+@tool("用 Final Cut Pro 做一个视频项目：一次写好片段、字幕、转场、配乐，自动排好时间线。做完会在时间线里打开。每次都新建一个项目，不改原文件；要改内容就写全所有参数再调用一次。",
+      risk=CONFIRM, optional=("titles", "transition", "music"),
+      show=lambda a: f"在 Final Cut Pro 里新建项目“{a.get('name', '')}”，片段：\n{str(a.get('clips', ''))[:300]}",
+      name={"type": "string", "description": "项目名称"},
+      clips={"type": "string", "description": "按顺序，每行一个：文件 | 从第几秒 | 到第几秒。用整段就只写文件；写文件夹表示里面全部。照片写：文件 | 显示几秒"},
+      titles={"type": "string", "description": "字幕，每行一条：从第几秒 | 显示几秒 | 文字。放在画面底部就在最后加 | 下方"},
+      transition={"type": "boolean", "description": "片段之间要不要 1 秒的淡入淡出转场"},
+      music={"type": "string", "description": "配乐的音频文件"})
+def make_video(name: str, clips: str, titles: str = "", transition: bool = False, music: str = "") -> ToolResult:
+    if r := _mac_only():
+        return r
+    if not finalcut.installed():
+        return ToolResult("没有做：这台 Mac 没有安装 Final Cut Pro")
+    try:
+        name = finalcut.unused(name)
+        xml, what = finalcut.build(name, clips, titles, transition, music)
+        path = finalcut.save(name, xml)
+    except (finalcut.Bad, OSError) as e:
+        return ToolResult(f"没有做：{e}")
+    if err := finalcut.check(path):
+        log.error("fcpxml %s: %s", path, err)
+        return ToolResult(f"没有做：生成的项目文件有错误：{err}")
+    with pointer._lock:
+        _ensure_display()
+        _run(["open", "-a", finalcut.APP])
+        time.sleep(2)
+        before = pointer.shot()
+        code, out = _run(["open", "-a", finalcut.APP, str(path)])
+        if code:
+            return ToolResult(f"没有做：打不开 Final Cut Pro：{_clip(out)}")
+        after = verify.settled(before, pointer.shot, wait=2)
+        opened, now = _open_project(name, after)       # 以时间线上的名称为准：能打开就是导入了
+        if opened:
+            seen, after = f"看画面确认：已导入，并在时间线里打开了“{name}”。", now
+        else:
+            ok, seen = verify.effect(before, after, f"把项目“{name}”导入 Final Cut Pro，浏览器里应该出现这个项目，没有报错的对话框")
+            after = now
+            if ok:
+                seen = "看画面确认：项目已经导入，但还没有在时间线里打开。请用 mouse_click 双击“Final Cut Pro 搜索框下面第一个项目的缩略图”，不要再做一遍。"
+        return ToolResult(f"项目“{name}”的内容：{what}\n{seen}", image_png=pointer._png(after))
 
 
 @tool("点屏幕最上方菜单栏里的菜单，可以一次走完几级，例如 path 写“插入 > 图表 > 二维柱形图”“文件 > 保存…”。比点工具栏的小图标可靠，优先用它。",
