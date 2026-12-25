@@ -26,6 +26,9 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 | `screenshot` | 截屏发到聊天里；可让视觉模型描述屏幕内容 | 否 |
 | `mouse_move` / `mouse_scroll` | 移动鼠标、滚动 | 否 |
 | `mouse_click` / `mouse_drag` | 单击、双击、右键、拖动；先发标出位置的截图 | **是，每次** |
+| `type_text` / `menu_click` | 把文字或整张表粘贴到指定位置；按路径点菜单，例如“插入 > 图表 > 二维柱形图” | **是，每次** |
+| `resize_cells` | 拖分隔线调整 Numbers 的列宽、行高；可以接着说“再宽一点” | **是，每次** |
+| `scroll_table` | Numbers 精确滚动几行、几列 | 否 |
 | `set_volume` / `notify` | 调音量、发系统通知 | 否 |
 
 示例：“看看磁盘还剩多少空间”、“打开 Safari 访问 github.com”、“截个图看看屏幕上有什么”、“把音量调到 30”、“在 ~/code 里 git pull 一下”（需要确认）。
@@ -114,7 +117,7 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 | `ALLOWED_USERS` | — | **必填**，允许下指令的账号：`@test:synneu.io` |
 | `LLM_MODEL` | chat-default | 逻辑模型名；换 `qwen3.5:35b` 工具调用更可靠，但更慢 |
 | `VISION_MODEL` | vision | 截图描述 |
-| `CONFIRM_MODE` | risky | risky / always / never |
+| `CONFIRM_MODE` | risky | risky / always / never（都不确认，仅测试用；文字和语音都生效） |
 | `WORK_DIR` | ~ | 终端命令的工作目录 |
 
 ## 测试

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import platform
@@ -13,10 +14,12 @@ import tempfile
 import threading
 import time
 
+from PIL import Image
+
 from core import gateway
 from core.settings import STATE_DIR, WORK_DIR
 from policy import shell as shell_policy
-from tools import pointer
+from tools import cells, looks, pointer
 from tools.common import CONFIRM, SHELL, ToolResult, clip as _clip, run as _run, shell_risk, tool
 
 log = logging.getLogger("bot.macos")
@@ -126,7 +129,7 @@ def _run_in_terminal(command: str, timeout: int) -> tuple[int, str] | None:
     return rc, output
 
 
-@tool("在用户的 Mac 终端（zsh）里执行一条命令，返回输出。用于查看文件、系统信息、运行脚本等。有副作用的命令会先请用户确认。",
+@tool("在用户的 Mac 终端（zsh）里执行一条命令，返回输出。用于查看文件、系统信息、运行脚本等。有副作用的命令会先请用户确认。", screen=lambda a: shell_policy.touches_screen(str(a.get("command", ""))),
       risk=shell_risk, show=lambda a: f"在终端执行：{a.get('command', '')}", optional=("timeout",),
       command={"type": "string", "description": "要执行的 shell 命令"},
       timeout={"type": "integer", "description": "超时秒数，默认 60"})
@@ -145,7 +148,7 @@ def run_shell(command: str, timeout: int = 60) -> ToolResult:
     return ToolResult(f"退出码 {code}\n{_clip(out)}")
 
 
-@tool("打开（或切换到）Mac 上的应用，例如 Safari、Music、Terminal、Visual Studio Code。",
+@tool("打开（或切换到）Mac 上的应用，例如 Safari、Music、Terminal、Visual Studio Code。", screen=True, show=lambda a: f"打开应用：{a.get('name', '')}",
       name={"type": "string", "description": "应用名称（英文名）"})
 def open_app(name: str) -> ToolResult:
     if r := _mac_only():
@@ -157,14 +160,14 @@ def open_app(name: str) -> ToolResult:
     return ToolResult("已打开 " + name if code == 0 else f"打开失败：{_clip(out)}")
 
 
-@tool("退出 Mac 上正在运行的应用。", risk=CONFIRM, show=lambda a: f"退出应用：{a.get('name', '')}",
+@tool("退出 Mac 上正在运行的应用。先用鼠标点它的关闭按钮，不行才用这个。", screen=True, risk=CONFIRM, show=lambda a: f"退出应用：{a.get('name', '')}",
       name={"type": "string"})
 def quit_app(name: str) -> ToolResult:
     code, out = _osascript(f'tell application "{name}" to quit')
     return ToolResult("已退出 " + name if code == 0 else f"退出失败：{_clip(out)}")
 
 
-@tool("用默认浏览器打开网址。", url={"type": "string"})
+@tool("用默认浏览器打开网址。", screen=True, show=lambda a: f"打开网址：{a.get('url', '')}", url={"type": "string"})
 def open_url(url: str) -> ToolResult:
     if r := _mac_only():
         return r
@@ -189,7 +192,7 @@ def list_apps() -> ToolResult:
     return ToolResult(_clip(out) if code == 0 else f"获取失败（可能需要“自动化/辅助功能”权限）：{_clip(out)}")
 
 
-@tool("执行一段 AppleScript，用于控制应用（如让 Music 播放、在 Safari 里操作、用 System Events 输入文字或按键）。会先请用户确认。",
+@tool("执行一段 AppleScript，用于控制应用（如让 Music 播放、在 Safari 里操作、用 System Events 输入文字或按键）。点击界面用 mouse_click，不行才用这个。会先请用户确认。", screen=True,
       risk=CONFIRM, show=lambda a: f"执行 AppleScript：\n{a.get('script', '')}",
       script={"type": "string", "description": "AppleScript 源码"})
 def run_applescript(script: str) -> ToolResult:
@@ -229,6 +232,76 @@ def notify(message: str, title: str = "synneu") -> ToolResult:
     ttl = (title or "synneu").replace('"', '\\"')
     code, out = _osascript(f'display notification "{msg}" with title "{ttl}"')
     return ToolResult("已发送通知" if code == 0 else f"通知失败：{_clip(out)}")
+
+
+def _clipboard(text: str | None = None, html: str = "") -> str:
+    """读剪贴板里的文字；给了 text 就写入，html 是同样内容的表格格式。"""
+    from AppKit import NSPasteboard
+    board = NSPasteboard.generalPasteboard()
+    if text is None:
+        return board.stringForType_("public.utf8-plain-text") or ""
+    board.clearContents()
+    if html:
+        board.setString_forType_(html, "public.html")
+    board.setString_forType_(text, "public.utf8-plain-text")
+    return text
+
+
+@tool("输入文字：先点 target（输入框、单元格），再把文字粘贴进去。打字都用它。表格可以一次填一整片：列之间用制表符，行之间换行，"
+      "target 写左上角的单元格，公式以 = 开头。不要用来输入密码。", risk=CONFIRM, optional=("target",),
+      show=lambda a: f"在“{a.get('target') or '当前位置'}”输入：\n{str(a.get('text', ''))[:300]}",
+      text={"type": "string", "description": "要输入的内容"},
+      target={"type": "string", "description": "输入到哪里，例如“Numbers 的 A1 单元格”。已经选中了就不写"})
+def type_text(text: str, target: str = "") -> ToolResult:
+    if r := _mac_only():
+        return r
+    if not text:
+        return ToolResult("没有输入：text 是空的")
+    # 模型有时写成反斜杠加字母 t、n，不是真的制表符和换行
+    if "\t" not in text and "\n" not in text:
+        text = text.replace("\\t", "\t").replace("\\n", "\n")
+    at = looks.cell(target)
+    html = cells.paste_html(text, *at) if at and ("\t" in text or "\n" in text) else ""
+    old = _clipboard()
+    try:
+        return pointer.paste(target, lambda: _clipboard(text, html), item="粘贴并匹配样式" if html else "粘贴", done=f"已输入“{text[:60]}”" + (f"到“{target}”" if target else ""))
+    finally:
+        if old:
+            _clipboard(old)               # 还原用户剪贴板里的文字
+
+
+@tool("点屏幕最上方菜单栏里的菜单，可以一次走完几级，例如 path 写“插入 > 图表 > 二维柱形图”“文件 > 保存…”。比点工具栏的小图标可靠，优先用它。",
+      risk=CONFIRM, show=lambda a: f"点菜单“{a.get('path', '')}”",
+      path={"type": "string", "description": "各级菜单的文字，用 > 隔开，写画面上的原文"})
+def menu_click(path: str) -> ToolResult:
+    items = [p.strip(" “”\"") for p in re.split(r"[>›→]", path) if p.strip(" “”\"")]
+    if len(items) < 2:
+        return ToolResult("没有点击：path 至少要两级，例如“文件 > 保存…”")
+    return _mac_only() or pointer.menu(items, f"已点菜单“{' > '.join(items)}”")
+
+
+@tool("拖分隔线调整表格的列宽和行高（Numbers）。cells 写格子，可以几个，例如“A11 B9”；用户接着说“再宽一点”“再往下拖一些”时不写 cells，继续调整刚才的。"
+      "right 是往右拖多少像素（变宽，负数变窄），down 是往下拖多少（变高，负数变矮）：“一点”用 20，“一些”用 40，“很多”用 100。"
+      "内容很长时先把列拖宽 100–300，行高会跟着内容自动变。用户说“好了”就停，不要再调用。",
+      risk=CONFIRM, optional=("cells", "right", "down"),
+      show=lambda a: f"调整{a.get('cells') or '刚才的格子'}的大小：往右 {a.get('right') or 0}，往下 {a.get('down') or 0}",
+      cells={"type": "string"}, right={"type": "integer"}, down={"type": "integer"})
+def resize_cells(cells: str = "", right: int = 0, down: int = 0) -> ToolResult:
+    right, down = (max(-600, min(600, int(v or 0))) for v in (right, down))
+    if not (right or down):
+        return ToolResult("没有调整：right、down 至少写一个")
+    return _mac_only() or pointer.resize_cells(cells, right, down)
+
+
+@tool("精确滚动表格（Numbers）：rows 是向下几行（负数向上），cols 是向右几列（负数向左）。滚完目标行、列正好贴着表头。"
+      "普通窗口用 mouse_scroll。", optional=("rows", "cols"),
+      show=lambda a: f"滚动表格：向下 {a.get('rows') or 0} 行，向右 {a.get('cols') or 0} 列",
+      rows={"type": "integer", "description": "向下滚动几行，负数向上"}, cols={"type": "integer", "description": "向右滚动几列，负数向左"})
+def scroll_table(rows: int = 0, cols: int = 0) -> ToolResult:
+    rows, cols = int(rows or 0), int(cols or 0)
+    if not rows and not cols:
+        return ToolResult("没有滚动：rows 和 cols 都是 0")
+    return _mac_only() or pointer.scroll_table(rows, cols)
 
 
 def take_screenshot() -> bytes | None:
@@ -321,7 +394,78 @@ def _send_mouse(command: str) -> str:
         raise RuntimeError(f"Synneu Mouse 没有运行，重新运行 deploy/install-macos.sh：{e}") from e
 
 
+# 窗口左上角的三个按钮：很小，模型看截图容易点偏；知道是哪个窗口就能按颜色准确找到
+CONTROLS = ((re.compile(r"关闭|红色|close", re.I), lambda r, g, b: r > 200 and g < 125 and b < 125),
+            (re.compile(r"最小化|黄色|minimi[sz]e", re.I), lambda r, g, b: r > 200 and 150 < g < 215 and b < 110),
+            (re.compile(r"最大化|全屏|缩放|绿色|zoom|maximi[sz]e", re.I), lambda r, g, b: r < 110 and g > 160 and b < 120))
+NOT_WINDOW = re.compile(r"程序坞|dock|菜单栏|桌面|标签|弹窗|对话框|提示|广告|通知", re.I)
+ALIASES = {"system settings": ("设置",), "safari": ("浏览器",), "google chrome": ("浏览器", "chrome"), "terminal": ("命令行",), "finder": ("文件夹窗口",)}
+
+
+def _windows() -> list[tuple[set[str], str, tuple[float, ...]]]:
+    """屏幕上的普通窗口，最前面的在最前：（应用的各种名称，应用路径，位置和大小）。不需要额外的权限。"""
+    import Quartz
+    from AppKit import NSRunningApplication
+    out = []
+    for w in Quartz.CGWindowListCopyWindowInfo(
+            Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, 0) or []:
+        b = w["kCGWindowBounds"]
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(w["kCGWindowOwnerPID"])
+        if w["kCGWindowLayer"] != 0 or b["Width"] < 80 or b["Height"] < 60 or not app or not app.bundleURL():
+            continue
+        path = app.bundleURL().path()
+        names = {n.lower() for n in (w.get("kCGWindowOwnerName"), app.localizedName(), os.path.basename(path)[:-4]) if n}
+        out.append((names, path, (b["X"], b["Y"], b["Width"], b["Height"])))
+    return out
+
+
+def _button_at(img, bounds: tuple[float, ...], screen: list[float], is_color) -> tuple[float, float] | None:
+    """在窗口左上角找指定颜色的圆按钮，返回归一化坐标。"""
+    k = img.width / screen[2]
+    left, top = int((bounds[0] - screen[0]) * k), int((bounds[1] - screen[1]) * k)
+    pts = [(x, y) for y in range(max(top, 0), min(top + int(50 * k), img.height)) for x in range(max(left, 0), min(left + int(90 * k), img.width))
+           if is_color(*img.getpixel((x, y))[:3])]
+    # 鼠标停在上面时，黄色按钮里的“–”也是红色的：按左右间隔分开，取最大的一团
+    groups: list[list[tuple[int, int]]] = []
+    for p in sorted(pts):
+        if not groups or p[0] - groups[-1][-1][0] > 2:
+            groups.append([])
+        groups[-1].append(p)
+    pts = max(groups, key=len, default=[])
+    if len(pts) < 40 * k * k:
+        return None
+    xs, ys = sorted(p[0] for p in pts), sorted(p[1] for p in pts)
+    if xs[-1] - xs[0] > 20 * k or ys[-1] - ys[0] > 20 * k:   # 不是一个小圆点
+        return None
+    return (xs[0] + xs[-1] + 1) / 2 / img.width, (ys[0] + ys[-1] + 1) / 2 / img.height
+
+
+def _find(target: str) -> tuple[float, float] | None:
+    """目标里提到的应用被别的窗口挡住时，先把它切到最前面；要点的是窗口的关闭、最小化、全屏按钮时返回准确位置。"""
+    t = target.lower()
+    if not IS_MAC or NOT_WINDOW.search(t):
+        return None
+    wins = _windows()
+    hit = next((w for w in wins if any(n in t for n in w[0])), None) or \
+        next((w for w in wins if any(a in t for n in w[0] for a in ALIASES.get(n, ()))), None)
+    if hit is None and wins and re.match(r"(当前|最前面的?|这个)?窗口", t):
+        hit = wins[0]
+    if hit is None:
+        return None
+    if hit is not wins[0]:
+        _run(["open", "-a", hit[1]])
+        time.sleep(1)
+        hit = next((w for w in _windows() if w[1] == hit[1]), hit)
+    is_color = next((c for words, c in CONTROLS if words.search(t)), None)
+    if not is_color or not re.search(r"按钮|button|圆", t):
+        return None
+    from tools import display
+    _, screen = display.current()
+    return _button_at(Image.open(io.BytesIO(_pointer_capture())).convert("RGB"), hit[2], screen["bounds"], is_color) if screen else None
+
+
 pointer.use(pointer.Backend(
+    find=_find,
     capture=_pointer_capture,
     move=lambda x, y: _mouse(f"move {_at(x, y)}"),
     click=lambda x, y, button, count: _mouse(f"click {_at(x, y)} {('left', 'right', 'middle').index(button)} {count}"),

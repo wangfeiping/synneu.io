@@ -123,6 +123,10 @@ async def zc_run(room_id: str, turn: ZcTurn, sender: str, body: str) -> None:
 
     async def on_permission(p: Permission) -> bool | None:
         action = permission_action(p)
+        if zc_bridge.AUTO_APPROVE:
+            denied.difference_update(zc_bridge.denied_keys(p))
+            audit.record(sender, "文字·zeroclaw", action, "auto")
+            return True
         turn.perm = asyncio.get_running_loop().create_future()
         await mx.send_text(room_id, f"⚠️ 需要确认：{action}\n回复「确认」执行，「取消」放弃。", notice=True,
                            **{"io.synneu.confirm": True})
@@ -152,6 +156,9 @@ async def zc_run(room_id: str, turn: ZcTurn, sender: str, body: str) -> None:
             log.warning("no tool called, nudging: %s", "".join(chunks)[:100])
             chunks.clear()
             _, result = await zc.prompt(sid, zc_bridge.NUDGE, handlers)
+        if result.get("stopReason") != "cancelled" and zc_bridge.unchecked(tools_done):
+            chunks.clear()                # 用命令操作了界面：看过画面再回答
+            _, result = await zc.prompt(sid, zc_bridge.CHECK_SCREEN, handlers)
         zc_sessions.set(room_id, sid)
         content = result.get("content")
         if isinstance(content, list):  # ACP 内容块

@@ -211,9 +211,12 @@ class ZeroClawVoiceAgent(Agent):
         said: list[str] = []
         asked = False  # 这一轮是否用过工具或请求过确认
 
+        cleaner = zc_bridge.StreamCleaner()
+
         async def on_text(chunk: str) -> None:
             said.append(chunk)
-            await q.put(chunk)
+            if text := cleaner.feed(chunk):
+                await q.put(text)
 
         async def on_tool_start(tc: ToolCall) -> None:
             nonlocal asked
@@ -236,6 +239,10 @@ class ZeroClawVoiceAgent(Agent):
             nonlocal asked
             asked = True
             action = permission_action(p)
+            if zc_bridge.AUTO_APPROVE:
+                denied.difference_update(zc_bridge.denied_keys(p))
+                audit.record(self.caller, "语音·zeroclaw", action, "auto")
+                return True
             self.perm = asyncio.get_running_loop().create_future()
             if self.poster:
                 await self.poster.send(f"⚠️ 需要确认：{action}", tool=True)
@@ -259,7 +266,14 @@ class ZeroClawVoiceAgent(Agent):
                 self.sid, r = await self.zc.prompt(self.sid, VOICE_PREFIX + text, handlers)
                 if r.get("stopReason") != "cancelled" and zc_bridge.needs_nudge("".join(said), asked):
                     log.warning("no tool called, nudging: %s", "".join(said)[:100])
+                    said.clear()
                     self.sid, r = await self.zc.prompt(self.sid, zc_bridge.NUDGE, handlers)
+                if r.get("stopReason") != "cancelled" and zc_bridge.unchecked(tools_done):
+                    self.sid, r = await self.zc.prompt(self.sid, zc_bridge.CHECK_SCREEN, handlers)
+                if rest := cleaner.flush():
+                    await q.put(rest)
+                if zc_bridge.COLLAPSED in "".join(said) and not zc_bridge.clean_reply("".join(said)):  # 只有占位文字：不能没有回音
+                    await q.put("好的，已经做完了。" if tools_done else "抱歉，刚才没有执行，请再说一次。")
                 if r.get("stopReason") == "cancelled":
                     await q.put("好的，已经停下了。")
             except Exception as e:

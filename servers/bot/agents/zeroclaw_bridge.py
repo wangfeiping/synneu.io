@@ -13,9 +13,12 @@ import time
 from pathlib import Path
 
 from agents.zeroclaw import Permission, ToolCall
-from core.settings import BRAIN
+from core.settings import BRAIN, CONFIRM_MODE
+from policy.shell import touches_screen
 
 USE_ZEROCLAW = BRAIN == "zeroclaw"
+# CONFIRM_MODE=never：文字和语音里 ZeroClaw 的批准请求直接通过，只写审计（经网关来的请求仍要确认，见 runners.py）
+AUTO_APPROVE = CONFIRM_MODE == "never"
 
 # 用户发这些就中断正在进行的任务（session/cancel：正在执行的命令连同子进程一起结束）
 STOP_RE = re.compile(r"^\s*(停|停止|停下|中断|别做了|不要做了|取消|算了|stop|cancel)\s*[。.!！]*\s*$", re.I)
@@ -44,7 +47,7 @@ def tool_action(tc: ToolCall) -> str:
 def permission_action(p: Permission) -> str:
     """待批准操作的说明。ZeroClaw 的 detail 形如 "approved: false, command: rm x"。"""
     if p.tool.startswith(DESKTOP):   # detail 形如 "button: left, double: true, target: 保存按钮"
-        args = dict(re.findall(r"(\w+): (.*?)(?=, (?:button|double|end|start|target): |$)", p.detail or "", re.S))
+        args = dict(re.findall(r"(\w+): (.*?)(?=, (?:button|double|end|start|target|text|path|cells|right|down): |$)", p.detail or "", re.S))
         return desktop_action(p.tool, {**args, "double": args.get("double") == "true"})
     m = re.search(r"command:\s*(.+)$", p.detail or "", re.S)
     if m:
@@ -78,9 +81,45 @@ def rejected(tc: ToolCall, denied: set[str] | None = None) -> bool:
 EMPTY_ANSWER = "invalid semantic completion"
 
 
+# ZeroClaw 把较早的工具记录换成这样的占位文字，小模型会照着输出它，而不去调用工具（见 deploy/zeroclaw_desktop.py 的 KEEP_TURNS）
+COLLAPSED = "[Tool exchange:"
+COLLAPSED_RE = re.compile(r"\s*\[Tool exchange:[^\]]*(\]|$)\s*")
+
+
 def clean_reply(text: str) -> str:
     """去掉 ZeroClaw 的内部标记（如中断时的 “[turn cancelled via client]”）。"""
-    return re.sub(r"\s*\[turn cancelled[^\]]*\]\s*", "\n", text or "").strip()
+    return re.sub(r"\s*\[turn cancelled[^\]]*\]\s*", "\n", COLLAPSED_RE.sub("\n", text or "")).strip()
+
+
+class StreamCleaner:
+    """流式回答里去掉占位文字：可能是占位文字开头的部分先留着，确定不是再输出。"""
+
+    def __init__(self) -> None:
+        self._buf = ""
+
+    def feed(self, chunk: str) -> str:
+        self._buf += chunk
+        out = ""
+        while self._buf:
+            i = self._buf.find("[")
+            if i < 0:
+                out, self._buf = out + self._buf, ""
+                break
+            out, self._buf = out + self._buf[:i], self._buf[i:]
+            if self._buf.startswith(COLLAPSED):
+                end = self._buf.find("]")
+                if end < 0:
+                    break
+                self._buf = self._buf[end + 1:]
+            elif COLLAPSED.startswith(self._buf):
+                break
+            else:
+                out, self._buf = out + "[", self._buf[1:]
+        return out
+
+    def flush(self) -> str:
+        rest, self._buf = self._buf, ""
+        return "" if rest.startswith(COLLAPSED) else rest
 
 
 # 小模型常常只说“我来看看 / 用命令检查一下”，却没有调用工具就结束这一轮
@@ -94,7 +133,19 @@ NUDGE = ("（系统提示：你刚才没有调用任何工具，所以操作并�
 def needs_nudge(reply: str, tools_used: bool) -> bool:
     if tools_used:
         return False
+    if COLLAPSED in reply:
+        return True
     return bool(MADE_UP_RE.search(reply)) or (len(reply) < 200 and bool(INTENT_RE.search(reply)))
+
+
+CHECK_SCREEN = ("（系统提示：你刚才用命令操作了界面，但还没有看画面确认。现在调用 screenshot(describe=true) 看屏幕，"
+                "确认有没有达到用户要的结果，然后只用一句话说明看到的结果；没有达到就如实说。不要重复刚才的话。）")
+
+
+def unchecked(done: list[ToolCall]) -> bool:
+    """用命令操作了界面，之后没有看过画面。鼠标等 desktop 工具自己会确认（tools/verify.py）。"""
+    last = max((i for i, tc in enumerate(done) if tc.title and not tc.title.startswith(DESKTOP) and touches_screen(tc.title)), default=None)
+    return last is not None and not any((tc.title or "").startswith(DESKTOP) for tc in done[last + 1:])
 
 
 def short_output(text: str, limit: int = 1500) -> str:

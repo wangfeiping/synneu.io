@@ -1,6 +1,6 @@
 """看截图找到要点的位置，返回按 0–1 归一化的坐标，和截图、屏幕的分辨率无关。
 
-模型可能找错（实测很小的字、没有文字的图标容易错），所以结果只用来移动鼠标，点击前要用户看着截图确认（见 pointer.py）。
+模型可能找错（实测很小的字、没有文字的图标容易错），所以点击前还要放大那个位置再确认一次（verify.py）。
 """
 from __future__ import annotations
 
@@ -32,10 +32,10 @@ def parse(answer: str) -> tuple[float, float] | None:
     return None
 
 
-def locate(img: Image.Image, target: str) -> tuple[float, float] | None:
+def locate(img: Image.Image, target: str, note: str = "") -> tuple[float, float] | None:
     """找不到返回 None；模型调用失败时抛异常。"""
     small = img.copy()
     small.thumbnail((MAX_EDGE, MAX_EDGE), Image.LANCZOS)
     out = io.BytesIO()
     small.save(out, "PNG")
-    return parse(gateway.ask_image_sync(out.getvalue(), PROMPT.format(target), temperature=0))
+    return parse(gateway.ask_image_sync(out.getvalue(), PROMPT.format(target) + note, temperature=0))

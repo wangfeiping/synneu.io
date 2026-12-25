@@ -197,3 +197,11 @@ def classify(command: str, cwd: str | None = None) -> str:
         if check is None or not check(words[1:]):
             return CONFIRM
     return SAFE
+
+
+_SCREEN = re.compile(r"(^|[;&|(\s/])(osascript|open|killall|pkill|kill|xdotool|xdg-open)\s|^browser_open\b")
+
+
+def touches_screen(command: str) -> bool:
+    """命令会不会改变屏幕上的窗口（打开、退出应用，控制界面）：这些做完要看画面确认。"""
+    return bool(_SCREEN.search(command))

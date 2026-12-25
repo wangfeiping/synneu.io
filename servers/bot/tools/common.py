@@ -43,19 +43,20 @@ class Tool:
     fn: Callable[..., ToolResult]
     risk: str | Callable[[dict], str]              # safe / confirm / high，或按参数判断的函数（还可以返回 deny）
     describe: Callable[[dict], str] | None = None  # 给用户看的操作说明
+    screen: Callable[[dict], bool] | None = None   # 是否操作界面：是的话执行前后都看画面确认（见 verify.py）
 
 
 REGISTRY: dict[str, Tool] = {}
 
 
 def tool(description: str, risk: str | Callable[[dict], str] = SAFE, show: Callable[[dict], str] | None = None,
-         optional: tuple[str, ...] = (), **params: dict):
+         optional: tuple[str, ...] = (), screen: bool | Callable[[dict], bool] = False, **params: dict):
     """登记一个工具：工具名是函数名，show 生成给用户看的操作说明，params 是各参数的 JSON Schema。"""
     def register(fn: Callable[..., ToolResult]):
         REGISTRY[fn.__name__] = Tool(
             {"name": fn.__name__, "description": description, "parameters": {
                 "type": "object", "properties": params, "required": [p for p in params if p not in optional]}},
-            fn, risk, show)
+            fn, risk, show, screen if callable(screen) else (lambda _: True) if screen else None)
         return fn
     return register
 
@@ -176,7 +177,11 @@ def execute(name: str, args: dict, *, who: str, via: str, approved: bool = False
         audit.record(who, via, action, "refused", "没有得到确认")
         return ToolResult("没有执行：这个操作需要用户确认。")
     try:
-        r = t.fn(**args)
+        if t.screen and t.screen(args):
+            from tools import verify
+            r = verify.around(action, lambda: t.fn(**args))
+        else:
+            r = t.fn(**args)
     except TypeError as e:
         r = ToolResult(f"参数错误：{e}")
     except Exception as e:  # 工具出错不能让 bot 崩溃
