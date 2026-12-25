@@ -198,13 +198,18 @@ def _act(targets: list[str], do: Callable[[list[Spot]], None], done: str, again:
 
 
 def _same(item: str, read: str) -> bool:
-    """念出来的菜单文字是不是这一项。“粘贴”和“粘贴并匹配样式”是两项；撤销、重做后面会带上刚才的操作。"""
+    """念出来的菜单文字是不是这一项。“粘贴”和“粘贴并匹配样式”是两项；撤销、重做后面会带上刚才的操作，退出后面是应用名。"""
     a, b = (re.sub(r"[⌘⌥⇧⌃^].*|[\s.…·>›“”\"'’‘]", "", t) for t in (item, read))
-    return a.lower() == b.lower() or a in ("撤销", "重做") and b.startswith(a)
+    return a.lower() == b.lower() or a in ("撤销", "重做", "退出") and b.startswith(a)
+
+
+APP_MENU = "应用菜单"             # 苹果图标右边、用应用名字命名的那个菜单
 
 
 def _bar(img: Image.Image, name: str) -> tuple[float, float] | None:
     """菜单栏里的一个菜单。整张截图里字太小，漏看了就把菜单栏放大再找一次。"""
+    if name == APP_MENU:                    # 总在这个位置，不用认名字（“Safari浏览器”多写一个空格就找不到）
+        return .036, .013
     want = f"菜单栏的“{name}”菜单"
     if (p := locate(img, want)) and p[1] <= .05:
         return p

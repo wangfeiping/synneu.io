@@ -58,6 +58,8 @@ def test_music_and_low_title(media):
     assert sec(a.find("asset-clip").get("duration")) == 6 and a.find("asset-clip/adjust-volume") is not None
     up, low = a.findall("title")
     assert up.find("param") is None and low.find("param").get("value").startswith("0 -") and sec(low.get("duration")) == 3
+    top = spine(fc.build("x", "a", "0 | 2 | 上 | 上方")[0])[0].find("title/param").get("value")
+    assert top.startswith("0 ") and int(top.split()[1]) > 0
     assert up.get("lane") != low.get("lane") and "（下方）" in what
 
 
@@ -157,3 +159,46 @@ def test_desktop_by_name(tmp_path, monkeypatch):
     monkeypatch.setattr(fc, "MOVIES", tmp_path)
     assert fc._path("桌面") == fc.Path.home() / "Desktop" and fc._path("桌面/a.png") == fc.Path.home() / "Desktop/a.png"
     assert fc._path("a.mp4") == tmp_path / "a.mp4" and fc._path("") == tmp_path
+
+
+def test_screen_recording_uses_a_standard_size(monkeypatch, tmp_path):
+    (tmp_path / "r.mov").touch()
+    monkeypatch.setattr(fc, "MOVIES", tmp_path)
+    monkeypatch.setattr(fc, "probe", lambda p: fc.Media(p, "video", F(8), 988, 556, F(5751, 100), True))
+    xml, what = fc.build("x", "r")
+    assert "1920×1080" in what and 'frameDuration="1/30s"' in xml
+
+
+def test_waits_until_final_cut_is_open(monkeypatch):
+    from tools import macos
+    app = ({"final cut pro"}, "/Applications/Final Cut Pro Creator Studio.app", (0, 30, 1920, 963))
+    small, slept = (app[0], app[1], (0, 0, 251, 101)), []
+    seen = iter([[], [small], [small, app], [small, app]])
+    monkeypatch.setattr(macos, "_windows", lambda: next(seen))
+    monkeypatch.setattr(macos.time, "sleep", slept.append)
+    assert macos._finalcut_ready() and slept == [1, 1, 6]
+    monkeypatch.setattr(macos, "_windows", lambda: [])
+    clock = iter(range(1000))
+    monkeypatch.setattr(macos.time, "monotonic", lambda: next(clock))
+    assert not macos._finalcut_ready()
+
+
+def test_news_titles_go_to_the_top(media, monkeypatch):
+    d = media / fc.NEWS
+    d.mkdir()
+    (d / "n.mov").touch()
+    probe = fc.probe
+    monkeypatch.setattr(fc, "probe", lambda p: fc.Media(p, "video", F(8), 988, 556, F(30), True) if p.name == "n.mov" else probe(p))
+    what = fc.build("x", f"{fc.NEWS}/n.mov\na", "0 | 3 | 新闻\n4 | 2 | 中间 | 中间\n9 | 2 | 普通")[1]
+    assert "“新闻”（上方）" in what and "“中间”（" not in what and "“普通”（" not in what
+
+
+@pytest.mark.parametrize("moving", [True, False])
+def test_playing_is_not_reported_as_failed(monkeypatch, moving):
+    from tools import macos
+    from tools.common import ToolResult
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    monkeypatch.setattr(macos.pointer, "menu", lambda items, done: ToolResult(done + "。看画面确认：没有达到目的。"))
+    monkeypatch.setattr(macos, "_moving", lambda: moving)
+    assert ("正在播放" in macos.menu_click("显示 > 播放 > 从头播放").text) is moving
+    assert "没有达到目的" in macos.menu_click("编辑 > 撤销").text

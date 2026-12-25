@@ -20,7 +20,8 @@ PORT = os.environ.get("DESKTOP_MCP_PORT", "42618")
 DEFAULT_AUTO = ["file_read", "memory_recall", "web_search_tool", "web_fetch", "calculator", "glob_search", "content_search", "image_info",
                 "weather", "tool_search", "browser_open"]
 AUTO = ["desktop__mouse_move", "desktop__mouse_scroll", "desktop__screenshot", "desktop__open_app", "desktop__open_url", "desktop__scroll_table",
-        "desktop__read_table", "desktop__list_media"]
+        "desktop__read_table", "desktop__list_media", "desktop__open_apps",
+        "desktop__find_news", "desktop__capture_news"]
 ASK = ["desktop__mouse_click", "desktop__mouse_drag", "desktop__type_text", "desktop__menu_click", "desktop__resize_cells", "desktop__make_video"]
 # 默认只保留最近 2 轮的工具记录，更早的换成 “[Tool exchange: … collapsed]”；小模型会照着输出这句话而不调用工具，
 # 所以保留全部（和 max_history_messages 的默认值 50 轮一样；总长度仍受 max_context_tokens 限制）

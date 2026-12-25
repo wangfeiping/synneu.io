@@ -72,3 +72,12 @@ def describe_image_sync(png: bytes) -> str:
         return ask_image_sync(png, f"简要描述“{DISPLAY_NAME}”的这张屏幕截图：有哪些窗口/应用，主要内容是什么。用中文，不超过 150 字。")
     except Exception as e:
         return f"（视觉模型调用失败：{e}）"
+
+
+def transcribe_sync(wav: bytes, language: str = "auto") -> str:
+    """听写一段录音（同步，供工具线程调用）。"""
+    r = httpx.post(f"{GATEWAY_URL}/audio/transcriptions", data={"model": "stt", "language": language},
+                   files={"file": ("a.wav", wav, "audio/wav")}, headers=HEADERS, timeout=60)
+    if r.status_code != 200:
+        raise _error(r.content, r.status_code)
+    return (r.json().get("text") or "").strip()

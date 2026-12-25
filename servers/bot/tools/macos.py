@@ -148,13 +148,59 @@ def run_shell(command: str, timeout: int = 60) -> ToolResult:
     return ToolResult(f"退出码 {code}\n{_clip(out)}")
 
 
+def running() -> dict[str, str]:
+    """开着的应用（程序坞里会显示的那种）：名称 → 路径。后台程序不算。
+
+    不用 NSWorkspace.runningApplications：没有主循环的进程里它不会更新。"""
+    from AppKit import NSRunningApplication
+    out = {}
+    for line in _run(["ps", "-axo", "pid=,comm="])[1].splitlines():
+        pid, _, comm = line.strip().partition(" ")
+        if ".app/Contents/MacOS/" in comm and (a := NSRunningApplication.runningApplicationWithProcessIdentifier_(int(pid))) and a.activationPolicy() == 0 and a.bundleURL():
+            out[a.localizedName()] = a.bundleURL().path()
+    return out
+
+
+FINDER = "/System/Library/CoreServices/Finder.app"
+
+
+def _which(name: str, apps: dict[str, str]) -> str | None:
+    """用户说的是哪个开着的应用（路径）。不管空格和大小写；中文名、英文文件名都认，说一部分时必须只有一个对得上。"""
+    key = lambda t: re.sub(r"\s", "", t).lower()
+    names = {n: {key(n), key(os.path.basename(p)[:-4])} for n, p in apps.items()}
+    want = key(name)
+    hits = [n for n, ks in names.items() if want in ks] or [n for n, ks in names.items() if want and any(want in k or k in want for k in ks)]
+    return apps[hits[0]] if len(hits) == 1 else None
+
+
+def _front(path: str) -> bool:
+    """把开着的应用切到最前面，并确认真的在最前面。"""
+    _run(["open", path])
+    for _ in range(8):
+        time.sleep(.4)
+        asn = _run(["lsappinfo", "front"])[1].strip()
+        if f'"{path}"' in _run(["lsappinfo", "info", "-only", "bundlepath", asn])[1]:
+            return True
+    return False
+
+
+@tool("列出 Mac 上现在开着的应用（准确名称、有几个窗口）。要关闭应用、或想知道开着什么时先调用它，不要看截图猜。")
+def open_apps() -> ToolResult:
+    if r := _mac_only():
+        return r
+    wins = [w[1] for w in _windows()]
+    lines = [f"{n}\t{wins.count(p)} 个窗口" + ("（系统自带，不能退出，只能关窗口）" if p == FINDER else "") for n, p in running().items() if p != FINDER or p in wins]
+    return ToolResult("开着的应用：\n" + "\n".join(lines) if lines else "没有开着的应用，桌面上也没有访达窗口。")
+
+
 @tool("打开（或切换到）Mac 上的应用，例如 Safari、Music、Terminal、Visual Studio Code。", screen=True, show=lambda a: f"打开应用：{a.get('name', '')}",
       name={"type": "string", "description": "应用名称（英文名）"})
 def open_app(name: str) -> ToolResult:
     if r := _mac_only():
         return r
     _ensure_display()
-    code, out = _run(["open", "-a", name])
+    path = _which(name, running()) if name.strip() else None        # 已经开着的用中文名也能切过去（open -a 不认“终端”）
+    code, out = _run(["open", path] if path else ["open", "-a", name])
     if code and name.strip() and len(apps := [a for a in os.listdir("/Applications") if a.lower().startswith(name.strip().lower()) and a.endswith(".app")]) == 1:
         code, out = _run(["open", "-a", f"/Applications/{apps[0]}"])      # 例如“Final Cut Pro”实际叫“Final Cut Pro Creator Studio”
     if code == 0:
@@ -312,6 +358,20 @@ def type_text(text: str, target: str = "") -> ToolResult:
             _clipboard(old)               # 还原用户剪贴板里的文字
 
 
+def _finalcut_ready(wait: float = 45) -> bool:
+    """等主窗口出现。刚启动、还在读资源库时就导入项目，Final Cut 会崩溃。"""
+    main = lambda: any("Final Cut Pro" in os.path.basename(path) and b[2] > 700 and b[3] > 400 for _, path, b in _windows())
+    if main():
+        return True
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        time.sleep(1)
+        if main():
+            time.sleep(6)                              # 窗口出来后还在读上次的项目
+            return main()
+    return False
+
+
 def _later(img: Image.Image) -> bool:
     """Final Cut 重启后会弹出“接收通知”的窗口，挡住一切操作。只有读出来确实是“以后”才点。"""
     if p := pointer.locate(img, "屏幕中央弹窗里的“以后”按钮"):
@@ -362,12 +422,43 @@ def list_media(folder: str = "") -> ToolResult:
         return ToolResult(f"没有列出：{e}")
 
 
+@tool("找最近一天的新闻视频（YouTube）和报道，返回标题、来源、时间、简介、网址。做新闻简报时先调用它。", optional=("language",),
+      topic={"type": "string", "description": "主题，用新闻的语言写，例如英文财经写 business news"},
+      language={"type": "string", "description": "语言代码，默认 en；中文 zh，日语 ja"})
+def find_news(topic: str, language: str = "en") -> ToolResult:
+    from tools import news
+    try:
+        return ToolResult(_clip(news.find(topic, language)))
+    except news.Bad as e:
+        return ToolResult(f"没有找到：{e}")
+
+
+@tool("在浏览器里打开一条新闻，取一份素材：页面上有视频就等广告过去再录一段（带声音），没有视频就截图。返回文件名（直接写进 make_video 的 clips）和里面说的原话（用来写中文字幕）。一次只取一条，约半分钟到一分钟。",
+      optional=("seconds", "start", "sound"), show=lambda a: f"录制或截图：{a.get('name', '')} {a.get('url', '')}",
+      url={"type": "string", "description": "网址，照抄 find_news 的结果，或用户指定的；已经在浏览器里打开了就写 当前页面"}, name={"type": "string", "description": "简短的文件名，例如 cnbc-market-open"},
+      seconds={"type": "integer", "description": "录几秒，3–20，默认 8"}, start={"type": "integer", "description": "先放几秒再录，用来跳过片头，0–30"},
+      sound={"type": "boolean", "description": "默认 true 连声音一起录；false 只录画面"})
+def capture_news(url: str, name: str, seconds: int = 8, start: int = 0, sound: bool = True) -> ToolResult:
+    from tools import news
+    if r := _mac_only():
+        return r
+    with pointer._lock:
+        try:
+            return ToolResult(news.capture(url, name, seconds, start, sound is not False))
+        except news.Stuck as e:
+            why = e
+        except (news.Bad, finalcut.Bad, OSError, RuntimeError) as e:
+            return ToolResult(f"没有取到素材：{e}")
+    pointer.menu(["文件", "关闭标签页"], "已关闭")
+    return ToolResult(f"没有取到素材：{why}")
+
+
 @tool("用 Final Cut Pro 做一个视频项目：一次写好片段、字幕、转场、配乐，自动排好时间线。做完会在时间线里打开。每次都新建一个项目，不改原文件；要改内容就写全所有参数再调用一次。",
       risk=CONFIRM, optional=("titles", "transition", "music"),
       show=lambda a: f"在 Final Cut Pro 里新建项目“{a.get('name', '')}”，片段：\n{str(a.get('clips', ''))[:300]}",
       name={"type": "string", "description": "项目名称"},
       clips={"type": "string", "description": "按顺序，每行一个：文件 | 从第几秒 | 到第几秒。用整段就只写文件；写文件夹表示里面全部。照片写：文件 | 显示几秒"},
-      titles={"type": "string", "description": "字幕，每行一条：从第几秒 | 显示几秒 | 文字。放在画面底部就在最后加 | 下方"},
+      titles={"type": "string", "description": "字幕，每行一条：从第几秒 | 显示几秒 | 文字。放在画面底部就在最后加 | 下方，放在顶部加 | 上方"},
       transition={"type": "boolean", "description": "片段之间要不要 1 秒的淡入淡出转场"},
       music={"type": "string", "description": "配乐的音频文件"})
 def make_video(name: str, clips: str, titles: str = "", transition: bool = False, music: str = "") -> ToolResult:
@@ -387,7 +478,8 @@ def make_video(name: str, clips: str, titles: str = "", transition: bool = False
     with pointer._lock:
         _ensure_display()
         _run(["open", "-a", finalcut.APP])
-        time.sleep(2)
+        if not _finalcut_ready():
+            return ToolResult("没有做：Final Cut Pro 没有正常打开。用 screenshot(describe=true) 看看是不是有对话框。", image_png=pointer._png(pointer.shot()))
         before = pointer.shot()
         code, out = _run(["open", "-a", finalcut.APP, str(path)])
         if code:
@@ -404,14 +496,39 @@ def make_video(name: str, clips: str, titles: str = "", transition: bool = False
         return ToolResult(f"项目“{name}”的内容：{what}\n{seen}", image_png=pointer._png(after))
 
 
-@tool("点屏幕最上方菜单栏里的菜单，可以一次走完几级，例如 path 写“插入 > 图表 > 二维柱形图”“文件 > 保存…”。比点工具栏的小图标可靠，优先用它。",
+MENUS = {"文件", "编辑", "显示", "视图", "窗口", "前往", "格式", "插入", "工具", "帮助", "历史记录", "书签", "Shell"}
+
+
+@tool("点屏幕最上方菜单栏里的菜单，可以一次走完几级，例如 path 写“插入 > 图表 > 二维柱形图”“文件 > 保存…”。比点工具栏的小图标可靠，优先用它。"
+      "前面可以写上应用的名称，会先把它切到最前面：“日历 > 退出”退出日历，“访达 > 文件 > 关闭窗口”。",
       risk=CONFIRM, show=lambda a: f"点菜单“{a.get('path', '')}”",
-      path={"type": "string", "description": "各级菜单的文字，用 > 隔开，写画面上的原文"})
+      path={"type": "string", "description": "各级菜单的文字，用 > 隔开，写画面上的原文；退出应用写“应用名称 > 退出”"})
 def menu_click(path: str) -> ToolResult:
     items = [p.strip(" “”\"") for p in re.split(r"[>›→]", path) if p.strip(" “”\"")]
     if len(items) < 2:
         return ToolResult("没有点击：path 至少要两级，例如“文件 > 保存…”")
-    return _mac_only() or pointer.menu(items, f"已点菜单“{' > '.join(items)}”")
+    if r := _mac_only():
+        return r
+    done = f"已点菜单“{' > '.join(items)}”"
+    if items[0] not in MENUS:
+        _ensure_display()
+        apps = running()
+        if app := _which(items[0], apps):
+            if not _front(app):
+                return ToolResult(f"没有点击：“{items[0]}”没能切到最前面，可能有对话框挡着。用 screenshot(describe=true) 看看。")
+            items = items[1:] if len(items) > 2 and items[1] in MENUS else [pointer.APP_MENU, *items[1:]]
+        elif items[1].startswith("退出"):       # 不能去点最前面那个应用的菜单
+            return ToolResult(f"没有点击：“{items[0]}”没有开着，或者名称对不上。开着的有：{'、'.join(apps)}")
+    r = pointer.menu(items, done)
+    if items[-1] in ("从头播放", "播放") and r.text.startswith("已点") and _moving():      # 播放时画面一直在变，看前后两张图容易误判成没有生效，再点一次就暂停了
+        r.text = f"{done}。看画面确认：正在播放。播放这一步已经完成：不要再调用任何工具（再点会暂停），直接告诉用户结果。"
+    return r
+
+
+def _moving() -> bool:
+    a = pointer.shot()
+    time.sleep(1)
+    return bool(verify.diff(a, pointer.shot()))
 
 
 @tool("拖分隔线调整表格的列宽和行高（Numbers）。cells 写格子，可以几个，例如“A11 B9”；用户接着说“再宽一点”“再往下拖一些”时不写 cells，继续调整刚才的。"

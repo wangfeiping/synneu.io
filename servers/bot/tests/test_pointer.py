@@ -312,7 +312,7 @@ def test_other_screen_tools_are_checked(screen, monkeypatch):
         opened.append(argv)
         ImageDraw.Draw(screen.img).rectangle((300, 200, 700, 400), fill="black")
         return 0, ""
-    for k, v in {"IS_MAC": True, "_run": run_, "_ensure_display": lambda: None, "_keep_on_target": lambda: None}.items():
+    for k, v in {"IS_MAC": True, "_run": run_, "_ensure_display": lambda: None, "_keep_on_target": lambda: None, "running": dict}.items():
         monkeypatch.setattr(macos, k, v)
     app = {"name": "Calendar"}
     r = run("open_app", **app).text
@@ -565,3 +565,45 @@ def test_small_menu_item_is_enlarged(monkeypatch):
 def test_line_above_the_screen():
     from tools import verify
     assert verify.line(Image.new("RGB", (1600, 900)), .5, -.02) == ""
+
+
+def test_menu_of_a_named_app(screen, monkeypatch):
+    """“关闭所有应用”：先把应用切到最前面，没切成功就不点，免得退出了别的应用。"""
+    from tools import macos
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    apps = {"Safari浏览器": "/x/Safari.app", "终端": "/x/Terminal.app", "Final Cut Pro": "/x/Final Cut Pro Creator Studio.app"}
+    fronts = []
+    monkeypatch.setattr(macos, "running", lambda: apps)
+    monkeypatch.setattr(macos, "_front", lambda p: fronts.append(p) or p != "/x/Terminal.app")
+    screen.found |= {"“应用菜单”菜单里的“退出”": (.05, .3)}
+    monkeypatch.setattr(pointer.verify, "line", lambda *a: "退出Safari浏览器")
+    clicks = lambda: [d[1:3] for d in screen.done if d[0] == "click"]
+    assert "已点菜单" in run("menu_click", approved=True, path="Safari 浏览器 > 退出").text
+    assert fronts == ["/x/Safari.app"] and clicks() == [(.036, .013), (.05, .3)]
+    screen.done.clear()
+    assert "没能切到最前面" in run("menu_click", approved=True, path="终端 > 退出").text
+    assert "没有开着" in run("menu_click", approved=True, path="邮件 > 退出").text and not clicks()
+    screen.found |= {"菜单栏的“文件”菜单": (.1, .01), "“文件”菜单里的“关闭窗口”": (.1, .2)}
+    monkeypatch.setattr(pointer.verify, "line", lambda *a: "关闭窗口")
+    assert "已点菜单" in run("menu_click", approved=True, path="Safari浏览器 > 文件 > 关闭窗口").text and clicks() == [(.1, .01), (.1, .2)]
+
+
+def test_which_app():
+    from tools.macos import _which
+    apps = {"Safari浏览器": "/x/Safari.app", "终端": "/x/Terminal.app", "Pages 文稿": "/x/Pages.app", "Pixelmator Pro": "/x/Pixelmator Pro.app", "Final Cut Pro": "/x/Final Cut Pro Creator Studio.app"}
+    assert _which("safari 浏览器", apps) == _which("Safari", apps) == "/x/Safari.app"
+    assert _which("Terminal", apps) == _which("终端", apps) == "/x/Terminal.app" and _which("Final Cut", apps) == "/x/Final Cut Pro Creator Studio.app"
+    assert _which("Pro", apps) is None and _which("邮件", apps) is None and _which(" ", apps) is None
+
+
+def test_open_apps(monkeypatch):
+    from tools import macos
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    monkeypatch.setattr(macos, "running", lambda: {"访达": macos.FINDER, "日历": "/x/Calendar.app"})
+    monkeypatch.setattr(macos, "_windows", lambda: [])
+    assert "日历\t0 个窗口" in run("open_apps").text and "访达" not in run("open_apps").text
+    monkeypatch.setattr(macos, "_windows", lambda: [({"访达"}, macos.FINDER, (0, 0, 900, 500))] * 2)
+    assert "访达\t2 个窗口（系统自带" in run("open_apps").text
+    monkeypatch.setattr(macos, "running", lambda: {"访达": macos.FINDER})
+    monkeypatch.setattr(macos, "_windows", lambda: [])
+    assert "没有开着的应用" in run("open_apps").text

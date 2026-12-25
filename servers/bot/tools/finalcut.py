@@ -24,6 +24,7 @@ from tools.common import run
 
 APP = "/Applications/Final Cut Pro Creator Studio.app"
 MOVIES = Path.home() / "Movies"
+NEWS = "简报素材"                          # news.py 录的素材放在“影片”里的这个文件夹
 LIBRARY = MOVIES / "synneu.fcpbundle"
 IMAGES = MOVIES / ".synneu-images"     # PNG 的 JPG 副本。项目一直引用它们，不能当临时文件删；隐藏起来，免得和原图重名
 PLACES = {"桌面": "Desktop", "desktop": "Desktop", "下载": "Downloads", "downloads": "Downloads", "文稿": "Documents", "documents": "Documents"}
@@ -272,6 +273,8 @@ def build(name: str, clips: str, titles: str = "", transition: bool = False, mus
     main = next((m for m, _, _ in todo if m.kind == "video"), None)
     rate = main.rate if main else F(30)
     size = (main.width, main.height) if main else (1920, 1080)
+    if main and min(size) not in (720, 1080, 1440, 2160):      # 录屏的大小不固定：用标准的画面和帧率，Final Cut 会把素材放大到合适
+        size, rate = ((1920, 1080) if size[0] >= size[1] else (1080, 1920)), F(30)
     snap = lambda x: F(int(x * rate)) / rate           # 对齐到帧，否则 Final Cut 会警告
     fade = snap(FADE) if transition and len(todo) > 1 else F(0)
     half = snap(fade / 2)
@@ -330,21 +333,24 @@ def build(name: str, clips: str, titles: str = "", transition: bool = False, mus
         res.append('<effect id="title" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>')
     for i, fs in enumerate(texts):
         if len(fs) < 3:
-            raise Bad(f"字幕写得不对：“{' | '.join(fs)}”，每行写 开始秒 | 持续秒 | 文字，最后可以加 | 下方")
-        t, d, text, low = snap(_sec(fs[0])), snap(_sec(fs[1])), fs[2], len(fs) > 3 and "下" in fs[3]
+            raise Bad(f"字幕写得不对：“{' | '.join(fs)}”，每行写 开始秒 | 持续秒 | 文字，最后可以加 | 下方 或 | 上方")
+        t, d, text = snap(_sec(fs[0])), snap(_sec(fs[1])), fs[2]
+        low, high = ("下" in fs[3], "上" in fs[3]) if len(fs) > 3 else (False, False)
         if t >= total or not d:
             raise Bad(f"字幕“{text}”从 {float(t):g} 秒开始，但视频只有 {float(total):g} 秒")
         d = min(d, total - t)
         c = next(c for c in line if c.offset <= t < c.offset + c.duration)
-        big = round(1080 * (.06 if low else .1) * min(1, size[0] / size[1] / 1.2))   # 字号和位置都按画面高 1080 算，Final Cut 自己缩放
+        news = c.media.path.parent.name == NEWS
+        high = high or len(fs) < 4 and news      # 新闻画面中间是主体，下面常有自带的字幕
+        big = round(1080 * (.06 if low or high else .1) * min(1, size[0] / size[1] / 1.2))   # 字号和位置都按画面高 1080 算，Final Cut 自己缩放
         shown, small = fit(text, 1080 * size[0] / size[1] * .9 / big)
         big = round(big * small)
         up = big * 1.2 * shown.count("\n")             # 两行时整体上移一行，不然第二行会出画面
-        pos = f'<param name="Position" key="9999/999166631/999166633/1/100/101" value="0 {round(up - 1080 * .39)}"/>' if low else ""
+        pos = f'<param name="Position" key="9999/999166631/999166633/1/100/101" value="0 {round(1080 * .41 if high else up - 1080 * (.28 if news else .39))}"/>' if low or high else ""
         c.extra.append(f'<title ref="title" lane="{i % 5 + 1}" name={q(text[:20])} offset="{_t(c.start + t - c.offset)}" start="3600s" duration="{_t(d)}">{pos}'
                        f'<text><text-style ref="ts{i}">{escape(shown)}</text-style></text><text-style-def id="ts{i}"><text-style font="PingFang SC" fontSize="{big}" '
                        'fontColor="1 1 1 1" bold="1" strokeColor="0 0 0 1" strokeWidth="-4" shadowColor="0 0 0 0.75" shadowOffset="4 315" alignment="center"/></text-style-def></title>')
-        notes.append(f"字幕：{float(t):g}–{float(t + d):g} 秒“{text}”" + ("（下方）" if low else ""))
+        notes.append(f"字幕：{float(t):g}–{float(t + d):g} 秒“{text}”" + ("（下方）" if low else "（上方）" if high else ""))
     if fade:
         res.append('<effect id="fade" name="Cross Dissolve" uid="FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265"/>')
         notes.append(f"片段之间都有 {float(fade):g} 秒的交叉叠化")
