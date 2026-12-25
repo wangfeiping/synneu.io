@@ -11,7 +11,7 @@ category: productivity
 
 用 desktop 的工具：`find_news`（找新闻）、`capture_news`（录视频或截图）、`make_video`（剪辑）、`menu_click`（播放）。不要用终端命令，不要自己编新闻。
 
-用户没说的按默认值做，不要反问：
+用户没说的按默认值做，不要反问。只有一种情况要先问：听写的话里明显缺了词，例如“通过做一份简报”“用做一份简报”，是网站的名字没有听到，先问“用哪个网站？”，不要自己换成 YouTube。
 
 | 项目 | 默认 |
 |---|---|
@@ -62,7 +62,9 @@ transition: false
 ## 用户指定了地址
 
 - 是一条视频或一篇报道：直接用 `capture_news`，不用 `find_news`。
-- 是频道、话题或列表页（例如 TikTok 的账号、标签）：先 `open_url` 打开，`mouse_click`“第 1 个视频的封面”，再调用 `capture_news`，url 写 `当前页面`。做下一条时重新打开列表页，点第 2 个。一条要三次调用，所以只取 2 条；用户要更多，就告诉用户接着说“继续”。
+- 用 TikTok：`find_news` 的 source 写 `tiktok`（英文新闻账号的最新视频），用户说了账号就写 `@账号`。后面的步骤一样，`capture_news` 的 start 写 3。TikTok 是竖版视频，做出来的简报也是竖版。
+- “抖音国际版”“提克托克”“Tik Tok”都是 TikTok。
+- 其他网站的列表页：先 `open_url` 打开，`mouse_click`“第 1 个视频的封面”，再调用 `capture_news`，url 写 `当前页面`。一条要三次调用，所以只取 2 条。
 
 ## 注意
 

@@ -193,3 +193,51 @@ def test_words(monkeypatch, tmp_path):
     monkeypatch.setattr(news, "_heard", lambda p: "THE DOEW UP")
     monkeypatch.setattr(news.gateway, "ask_image_sync", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
     assert news.words(mov) == "THE DOEW UP"                      # 视觉模型不能用时退回听写
+
+
+def tiktok_page(name, *ats):
+    data = {"a": {"videoList": [{"id": str(int(t) << 32), "desc": f"{name}\n {i}", "authorUniqueId": name} for i, t in enumerate(ats)]}}
+    return f'<script id="__FRONTITY_CONNECT_STATE__" type="application/json">{json.dumps(data)}</script>'
+
+
+def test_tiktok_sources(monkeypatch):
+    now, asked = news.time.time(), []
+    def get(url, lang):
+        asked.append(url.rsplit("@", 1)[1])
+        if asked[-1] == "cnn":
+            raise OSError
+        return tiktok_page(asked[-1], now - 90, now - 60, now - 99999999)
+    monkeypatch.setattr(news, "_get", get)
+    out = news.find("world news", "en", "TikTok")
+    assert asked == news.TIKTOK and "@cnn 没有查到" in out and out.index("@reuters") < out.rindex("@bbcnews")      # 轮流取
+    assert "视频 1. bbcnews 1" in out and "/@bbcnews/video/" in out
+    asked.clear()
+    news.find("business news", "en", "tiktok")
+    assert asked == news.TIKTOK_MONEY
+    asked.clear()
+    news.find("news", "ja", "@nhk")
+    assert asked == ["nhk"]
+    with pytest.raises(news.Bad, match="账号"):
+        news.find("news", "ja", "tiktok")
+
+
+def test_tiktok_ratio(monkeypatch):
+    data = {"videoList": [{"id": "7", "width": "720", "height": "960"}]}
+    monkeypatch.setattr(news, "_get", lambda *a: f'<script id="__FRONTITY_CONNECT_STATE__">{json.dumps(data)}</script>')
+    assert news._ratio("https://www.tiktok.com/@abcnews/video/7") == .75 and news._ratio("https://www.tiktok.com/@abcnews/video/8") == 9 / 16
+    monkeypatch.setattr(news, "_get", lambda *a: "")
+    assert news._ratio("https://www.tiktok.com/@abcnews/video/7") == 9 / 16
+
+
+def test_tiktok_is_unmuted_and_cropped(page, monkeypatch):
+    monkeypatch.setattr(news, "_ratio", lambda u: 9 / 16)
+    page["looks"] = [V | {"box": (.18, .02, .75, .98)}]
+    monkeypatch.setattr(news.verify, "spot", lambda *a: (True, ""))
+    news.capture("https://www.tiktok.com/@bbcnews/video/1", "x")
+    acts = [a[0] for a in page["acts"]]
+    assert acts == ["open", "click", "screencapture", "click"]                  # 取消静音、录、暂停
+    x, y, w, h = map(int, page["acts"][2][page["acts"][2].index("-R") + 1].split(","))
+    assert h > w > 200 and w < h
+    page["acts"].clear()
+    news.capture("https://www.tiktok.com/@bbcnews/video/1", "x", sound=False)
+    assert [a[0] for a in page["acts"]] == ["open", "screencapture", "click"]

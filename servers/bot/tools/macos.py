@@ -422,13 +422,14 @@ def list_media(folder: str = "") -> ToolResult:
         return ToolResult(f"没有列出：{e}")
 
 
-@tool("找最近一天的新闻视频（YouTube）和报道，返回标题、来源、时间、简介、网址。做新闻简报时先调用它。", optional=("language",),
+@tool("找最近一天的新闻视频（YouTube）和报道，返回标题、来源、时间、简介、网址。做新闻简报时先调用它。", optional=("language", "source"),
       topic={"type": "string", "description": "主题，用新闻的语言写，例如英文财经写 business news"},
-      language={"type": "string", "description": "语言代码，默认 en；中文 zh，日语 ja"})
-def find_news(topic: str, language: str = "en") -> ToolResult:
+      language={"type": "string", "description": "语言代码，默认 en；中文 zh，日语 ja"},
+      source={"type": "string", "description": "用户说用 TikTok 时写 tiktok；指定了 TikTok 账号写 @账号。不写是 YouTube 和新闻网站"})
+def find_news(topic: str, language: str = "en", source: str = "") -> ToolResult:
     from tools import news
     try:
-        return ToolResult(_clip(news.find(topic, language)))
+        return ToolResult(_clip(news.find(topic, language, source)))
     except news.Bad as e:
         return ToolResult(f"没有找到：{e}")
 
