@@ -5,15 +5,19 @@
 """
 from __future__ import annotations
 
+import io
 import os
 import re
 import struct
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from fractions import Fraction as F
 from pathlib import Path
 from urllib.parse import quote
 from xml.sax.saxutils import quoteattr as q, escape
+
+from PIL import Image, ImageCms
 
 from core.settings import STATE_DIR
 from tools.common import run
@@ -21,6 +25,8 @@ from tools.common import run
 APP = "/Applications/Final Cut Pro Creator Studio.app"
 MOVIES = Path.home() / "Movies"
 LIBRARY = MOVIES / "synneu.fcpbundle"
+IMAGES = MOVIES / ".synneu-images"     # PNG 的 JPG 副本。项目一直引用它们，不能当临时文件删；隐藏起来，免得和原图重名
+PLACES = {"桌面": "Desktop", "desktop": "Desktop", "下载": "Downloads", "downloads": "Downloads", "文稿": "Documents", "documents": "Documents"}
 VIDEO, AUDIO, IMAGE = ({".mp4", ".mov", ".m4v"}, {".mp3", ".m4a", ".wav", ".aif", ".aiff"}, {".jpg", ".jpeg", ".png", ".heic", ".tif", ".tiff"})
 STILL = F(4)                 # 照片默认显示几秒
 FADE = F(1)                  # 转场多长
@@ -124,10 +130,59 @@ def probe(path: Path) -> Media:
     return m
 
 
+def _path(name: str) -> Path:
+    """绝对路径、“桌面”“桌面/a.png”这样的说法，其余的都从“影片”文件夹算起。"""
+    p = Path(name.strip().strip("“”\"'")).expanduser()
+    if p.is_absolute():
+        return p
+    if p.parts and (d := PLACES.get(p.parts[0].lower())) and not (MOVIES / p.parts[0]).exists():
+        return Path.home().joinpath(d, *p.parts[1:])
+    return MOVIES / p
+
+
+def jpeg(path: Path) -> Path:
+    """PNG（截屏都是）导入后画面是黑的，换成 sRGB 的 JPG 副本，原图不动。"""
+    out = IMAGES / f"{path.stem}-{path.stat().st_mtime_ns:x}.jpg"
+    if out.exists():
+        return out
+    with Image.open(path) as src:
+        img = src.convert("RGBA")
+        flat = Image.new("RGB", img.size, "white")
+        flat.paste(img, mask=img.getchannel("A"))
+        if icc := src.info.get("icc_profile"):
+            try:
+                flat = ImageCms.profileToProfile(flat, ImageCms.ImageCmsProfile(io.BytesIO(icc)), ImageCms.createProfile("sRGB"))
+            except ImageCms.PyCMSError:
+                pass                                   # 灰度等不配套的色彩配置：颜色略有差别，不影响使用
+    IMAGES.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".tmp")
+    flat.save(tmp, "JPEG", quality=95, icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
+    tmp.replace(out)
+    return out
+
+
+def _wide(text: str) -> float:
+    """占几个汉字宽。"""
+    return sum(1 if unicodedata.east_asian_width(c) in "WF" else .6 for c in text)
+
+
+def fit(text: str, room: float) -> tuple[str, float]:
+    """一行放不下就分成两行，还放不下再缩小。room：一行能放几个汉字。返回（文字，字号倍数）。"""
+    if _wide(text) <= room:
+        return text, 1
+    def cost(i: int) -> float:                         # 都放得下就尽量在空格、标点后面断，再考虑两行差不多长；不拆开数字和英文单词
+        a, b = text[i - 1], text[i]
+        gap = 0 if a.isspace() or b.isspace() or a in "，。；：、！？,;:!?" else 20
+        over = 9 * max(0, _wide(text[:i].strip()) - room, _wide(text[i:].strip()) - room)
+        return abs(_wide(text[:i]) - _wide(text[i:])) + gap + over + (99 if (a.isascii() and b.isascii() and a.isalnum() and b.isalnum()) or b in "，。；：、！？,;:!?”》）" else 0)
+    i = min(range(1, len(text)), key=cost)
+    lines = text[:i].strip(), text[i:].strip()
+    return "\n".join(lines), min(1, room / max(map(_wide, lines)))
+
+
 def find(name: str) -> Path:
     """路径，或者“影片”文件夹里的文件名（可以不写扩展名）。"""
-    p = Path(name.strip().strip("“”\"'")).expanduser()
-    p = p if p.is_absolute() else MOVIES / p
+    p = _path(name)
     if p.exists():
         return p
     folders = [p.parent] if p.parent.is_dir() else []
@@ -154,8 +209,7 @@ def files(folder: Path) -> list[Path]:
 
 
 def listing(folder: str = "") -> str:
-    p = Path(folder.strip() or MOVIES).expanduser()
-    p = p if p.is_absolute() else MOVIES / p
+    p = _path(folder)
     if not p.is_dir():
         raise Bad(f"没有这个文件夹：{p}")
     fs, lines = files(p), []
@@ -260,7 +314,7 @@ def build(name: str, clips: str, titles: str = "", transition: bool = False, mus
             attr += f' hasVideo="1" format="f{n}"'
         if m.audio or m.kind == "audio":
             attr += ' hasAudio="1" audioSources="1" audioChannels="2"'
-        res.append(f'<asset {attr}><media-rep kind="original-media" src="{_url(m.path)}"/></asset>')
+        res.append(f'<asset {attr}><media-rep kind="original-media" src="{_url(jpeg(m.path) if m.path.suffix.lower() == ".png" else m.path)}"/></asset>')
         return n
 
     if music:
@@ -283,10 +337,13 @@ def build(name: str, clips: str, titles: str = "", transition: bool = False, mus
         d = min(d, total - t)
         c = next(c for c in line if c.offset <= t < c.offset + c.duration)
         big = round(1080 * (.06 if low else .1) * min(1, size[0] / size[1] / 1.2))   # 字号和位置都按画面高 1080 算，Final Cut 自己缩放
-        pos = f'<param name="Position" key="9999/999166631/999166633/1/100/101" value="0 {-round(1080 * .39)}"/>' if low else ""
+        shown, small = fit(text, 1080 * size[0] / size[1] * .9 / big)
+        big = round(big * small)
+        up = big * 1.2 * shown.count("\n")             # 两行时整体上移一行，不然第二行会出画面
+        pos = f'<param name="Position" key="9999/999166631/999166633/1/100/101" value="0 {round(up - 1080 * .39)}"/>' if low else ""
         c.extra.append(f'<title ref="title" lane="{i % 5 + 1}" name={q(text[:20])} offset="{_t(c.start + t - c.offset)}" start="3600s" duration="{_t(d)}">{pos}'
-                       f'<text><text-style ref="ts{i}">{escape(text)}</text-style></text><text-style-def id="ts{i}"><text-style font="PingFang SC" fontSize="{big}" '
-                       'fontColor="1 1 1 1" bold="1" shadowColor="0 0 0 0.75" shadowOffset="4 315" alignment="center"/></text-style-def></title>')
+                       f'<text><text-style ref="ts{i}">{escape(shown)}</text-style></text><text-style-def id="ts{i}"><text-style font="PingFang SC" fontSize="{big}" '
+                       'fontColor="1 1 1 1" bold="1" strokeColor="0 0 0 1" strokeWidth="-4" shadowColor="0 0 0 0.75" shadowOffset="4 315" alignment="center"/></text-style-def></title>')
         notes.append(f"字幕：{float(t):g}–{float(t + d):g} 秒“{text}”" + ("（下方）" if low else ""))
     if fade:
         res.append('<effect id="fade" name="Cross Dissolve" uid="FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265"/>')

@@ -215,9 +215,15 @@ def _bar(img: Image.Image, name: str) -> tuple[float, float] | None:
     return None
 
 
-def _item(img: Image.Image, up: str, item: str, left: int = 0) -> tuple[tuple[float, float] | None, str]:
-    """菜单里的一项（位置，念出来的文字）。看图常常偏一行，念出来不对就看看上下两行。"""
-    if not (p := locate(img, f"“{up}”菜单里的“{item}”")):
+def _item(img: Image.Image, up: str, item: str, left: int = 0, box: tuple[int, int, int, int] | None = None) -> tuple[tuple[float, float] | None, str]:
+    """菜单里的一项（位置，念出来的文字）。看图常常偏一行，念出来不对就看看上下两行。box 是打开菜单后变化的范围。"""
+    p = locate(img, f"“{up}”菜单里的“{item}”")
+    if not p and box:                       # 整屏里字太小会漏看（Final Cut Pro 的“播放”每次都漏）：只看菜单那一块，放大再找
+        l, t, r, b = box
+        c = img.crop(box)
+        if p := locate(c.resize((c.width * 2, c.height * 2), Image.LANCZOS), f"菜单里的“{item}”"):
+            p = (l + p[0] * (r - l)) / img.width, (t + p[1] * (b - t)) / img.height
+    if not p:
         return None, ""
     first = ""
     for dy in (0, -ROW, ROW):
@@ -239,7 +245,7 @@ def _menu(path: list[str], ready: Callable[[], None] = lambda: None) -> str:
             time.sleep(wait)
             img = shot()
             box = verify.diff(before, img)      # 和打开前不一样的地方就是菜单
-            p, read = _item(img, up, item, box[0] if box and box[0] < bar[0] * img.width else 0)
+            p, read = _item(img, up, item, box[0] if box and box[0] < bar[0] * img.width else 0, box)
             if p:
                 break
         else:

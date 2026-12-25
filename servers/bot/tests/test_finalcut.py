@@ -128,3 +128,32 @@ def test_open_project_reads_title(monkeypatch):
     monkeypatch.setattr(verify, "line", lambda i, x, y, left=0: "以后" if y > .75 else "")
     assert macos._open_project("旅行", img)[0]
     assert [c[2:] for c in clicks] == [("left", 2), ("left", 1), ("left", 2)]
+
+
+def test_png_becomes_jpeg(tmp_path, monkeypatch):
+    from PIL import Image
+    monkeypatch.setattr(fc, "IMAGES", tmp_path / "copies")
+    src = tmp_path / "截屏 1.png"
+    Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(src)
+    before = src.read_bytes()
+    monkeypatch.setattr(fc, "probe", lambda p: fc.Media(p, "image", width=40, height=20))
+    xml, _ = fc.build("x", str(src))
+    out = fc.jpeg(src)
+    assert fc._url(out) in xml and fc._url(src) not in xml and src.read_bytes() == before
+    with Image.open(out) as i:
+        assert i.format == "JPEG" and i.mode == "RGB" and i.size == (40, 20) and i.getpixel((5, 5))[0] > 240
+
+
+def test_long_title_wraps():
+    assert fc.fit("明天见", 26) == ("明天见", 1)
+    text, small = fc.fit("12月21日 美国众议院通过芯片出口管制法案 来源：BBC中文网", 26)
+    assert text.count("\n") == 1 and text.startswith("12月21日 ")
+    assert small == 1 and all(fc._wide(l) <= 26 for l in text.split("\n"))
+    text, small = fc.fit("很" * 80, 26)
+    assert text.count("\n") == 1 and small == 26 / 40
+
+
+def test_desktop_by_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(fc, "MOVIES", tmp_path)
+    assert fc._path("桌面") == fc.Path.home() / "Desktop" and fc._path("桌面/a.png") == fc.Path.home() / "Desktop/a.png"
+    assert fc._path("a.mp4") == tmp_path / "a.mp4" and fc._path("") == tmp_path

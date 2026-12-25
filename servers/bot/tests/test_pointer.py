@@ -550,3 +550,18 @@ def test_drag_selects_rows(screen, monkeypatch):
     assert d[0] == "drag" and [round(v * n) for v, n in zip(d[1:], (1000, 500) * 2)] == [20, 145, 20, 205]
     ImageDraw.Draw(screen.img).rectangle((8, 131, 32, 219), fill=(0, 210, 78))
     assert "已选中第 2–4 行" in run("mouse_drag", **a).text
+
+
+def test_small_menu_item_is_enlarged(monkeypatch):
+    """整屏里没看到的菜单项，在菜单那一块放大后找，位置要换算回整屏。"""
+    img = Image.new("RGB", (1600, 900))
+    seen = []
+    monkeypatch.setattr(pointer, "locate", lambda i, t: seen.append(i.size) or (None if i.size == img.size else (.25, .5)))
+    monkeypatch.setattr(pointer.verify, "line", lambda *a: "播放")
+    assert pointer._item(img, "显示", "播放", 0, (400, 100, 800, 300)) == ((500 / 1600, 200 / 900), "播放") and seen == [(1600, 900), (800, 400)]
+    assert pointer._item(img, "显示", "播放") == (None, "")
+
+
+def test_line_above_the_screen():
+    from tools import verify
+    assert verify.line(Image.new("RGB", (1600, 900)), .5, -.02) == ""
