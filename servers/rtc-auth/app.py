@@ -16,12 +16,14 @@
 按 server_name 校验 OpenID，而这里关闭了联邦，域名也还没有解析到本机。
 """
 
+import asyncio
 import datetime
 import hashlib
 import hmac
 import json
 import logging
 import os
+import sqlite3
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -148,6 +150,18 @@ class User(BaseModel):
 _directory: tuple[float, list[User]] = (0.0, [])
 
 
+USERS_SQL = ("SELECT u.name AS user_id, p.displayname FROM users u LEFT JOIN profiles p ON p.full_user_id = u.name "
+             "WHERE u.deactivated = 0 AND u.is_guest = 0 AND NOT u.locked AND NOT u.suspended")
+
+
+def _sqlite_users(path: str) -> list[dict]:
+    db = sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=5)      # 只读
+    try:
+        return [{"user_id": u, "displayname": n} for u, n in db.execute(USERS_SQL)]
+    finally:
+        db.close()
+
+
 async def _users() -> list[User]:
     """全部可用账号：AI 在前，其余按名称排序。"""
     global _directory
@@ -156,14 +170,15 @@ async def _users() -> list[User]:
     if not DIRECTORY_DB:
         raise HTTPException(503, "用户目录未启用（DIRECTORY_DB 未设置，先运行 scripts/init.sh）")
     try:
-        db = await asyncpg.connect(DIRECTORY_DB, timeout=5)
-        try:
-            rows = await db.fetch(
-                "SELECT u.name AS user_id, p.displayname FROM users u LEFT JOIN profiles p ON p.full_user_id = u.name "
-                "WHERE u.deactivated = 0 AND u.is_guest = 0 AND NOT u.locked AND NOT u.suspended", timeout=5)
-        finally:
-            await db.close()
-    except (OSError, asyncpg.PostgresError, TimeoutError) as e:
+        if DIRECTORY_DB.startswith("sqlite:"):      # Mac 上的 Synapse 用 SQLite（servers/macos），值是 sqlite:<文件路径>
+            rows = await asyncio.to_thread(_sqlite_users, DIRECTORY_DB.removeprefix("sqlite:"))
+        else:
+            db = await asyncpg.connect(DIRECTORY_DB, timeout=5)
+            try:
+                rows = await db.fetch(USERS_SQL, timeout=5)
+            finally:
+                await db.close()
+    except (OSError, asyncpg.PostgresError, sqlite3.Error, TimeoutError) as e:
         log.error("directory: %r", e)
         raise HTTPException(503, "用户目录暂时不可用") from e
     callable_ai = set(VOICE_AGENTS.values())

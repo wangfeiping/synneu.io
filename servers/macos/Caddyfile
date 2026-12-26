@@ -1,0 +1,33 @@
+# HTTPS / WSS 入口，和 tls/nginx.conf.template 作用相同。App 只信任打包进去的根证书。
+#   50010 → 50000 Matrix    50011 → 50001 rtc-auth    50012 → 50002 LiveKit 信令
+# 只监听 IPv4：Mac 有公网 IPv6 地址，监听 IPv6 等于直接对互联网开放
+{
+	admin off
+	auto_https off
+	persist_config off
+	default_bind tcp4/0.0.0.0
+	servers {
+		protocols h1 h2
+	}
+	log {
+		# 地址里可能带令牌（LiveKit 的 access_token），不记录请求
+		exclude http.log http.handlers.reverse_proxy
+	}
+}
+https://:50010 {
+	tls tls/server.crt tls/server.key
+	request_body {
+		max_size 100MB
+	}
+	reverse_proxy 127.0.0.1:50000 {
+		flush_interval -1
+	}
+}
+https://:50011 {
+	tls tls/server.crt tls/server.key
+	reverse_proxy 127.0.0.1:50001
+}
+https://:50012 {
+	tls tls/server.crt tls/server.key
+	reverse_proxy 127.0.0.1:50002
+}

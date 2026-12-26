@@ -30,6 +30,7 @@ def screen(monkeypatch):
     monkeypatch.setattr(pointer.verify, "spot", lambda img, x, y, t: s.right(x, y, t))
     monkeypatch.setattr(pointer.verify.gateway, "ask_image_sync", lambda *_, **__: '{"change": "按钮按下去了", "ok": true}')
     monkeypatch.setattr(pointer.verify, "line", lambda img, x, y, left=0: next((k.split("里的")[1] for k, v in s.found.items() if v == (x, y) and "里的" in k), ""))
+    monkeypatch.setattr(pointer.verify, "word", lambda img, x, y: next((k.split("“")[1].split("”")[0] for k, v in s.found.items() if v == (x, y) and k.startswith("菜单栏的")), ""))
     s.right = lambda x, y, t: (True, t)
     pointer._plan.clear()
     return s
@@ -86,10 +87,11 @@ def test_drag_and_scroll(screen):
 
 
 @pytest.mark.parametrize("text,xy", [
-    ('```json\n[\n\t{"point_2d": [344, 266], "label": "x"}\n]\n```', (.344, .266)), ('{"point_2d": [\n 800,\n 548\n ]}', (.8, .548)),
-    ('<points x1="160" y1="659" alt="x">x</points>', (.16, .659)), ('{"found": false}', None), ('{"found": false, "point_2d": [5, 5]}', None), ('{"point_2d": [1200, 5]}', None), ("找不到", None)])
+    ('```json\n{"found": true, "box_2d": [266, 300, 286, 388]}\n```', (.344, .276)), ('{"box_2d": [\n 100,\n 800, 200, 900\n ]}', (.85, .15)),
+    ('{"found": false}', None), ('{"found": false, "box_2d": [5, 5, 9, 9]}', None), ('{"box_2d": [0, 1200, 5, 1300]}', None),
+    ('{"box_2d": [50, 50, 10, 10]}', None), ('{"point_2d": [344, 266]}', None), ("找不到", None)])
 def test_parse(text, xy):
-    assert locate.parse(text) == xy
+    assert locate.parse(text) == (pytest.approx(xy) if xy else None)
 
 
 CONFIG = """[agents.mac]
@@ -553,13 +555,27 @@ def test_drag_selects_rows(screen, monkeypatch):
 
 
 def test_small_menu_item_is_enlarged(monkeypatch):
-    """整屏里没看到的菜单项，在菜单那一块放大后找，位置要换算回整屏。"""
+    """先在菜单那一块放大后找，位置要换算回整屏。"""
     img = Image.new("RGB", (1600, 900))
     seen = []
     monkeypatch.setattr(pointer, "locate", lambda i, t: seen.append(i.size) or (None if i.size == img.size else (.25, .5)))
     monkeypatch.setattr(pointer.verify, "line", lambda *a: "播放")
-    assert pointer._item(img, "显示", "播放", 0, (400, 100, 800, 300)) == ((500 / 1600, 200 / 900), "播放") and seen == [(1600, 900), (800, 400)]
+    assert pointer._item(img, "显示", "播放", 0, (400, 100, 800, 300)) == ((500 / 1600, 200 / 900), "播放") and seen == [(800, 400)]
     assert pointer._item(img, "显示", "播放") == (None, "")
+    # 放大后认成了别的：再看整屏
+    seen.clear()
+    monkeypatch.setattr(pointer, "locate", lambda i, t: seen.append(i.size) or ((.5, .5) if i.size == img.size else (.25, .9)))
+    monkeypatch.setattr(pointer.verify, "line", lambda i, x, y, left: "播放" if x == .5 else "时间线历史记录向前")
+    assert pointer._item(img, "显示", "播放", 0, (400, 100, 800, 300)) == ((.5, .5), "播放") and seen == [(800, 400), (1600, 900)]
+
+
+def test_menu_bar_name_is_checked(monkeypatch):
+    """整屏里偏到旁边的菜单时不点，放大菜单栏再找；还是对不上就算没找到。"""
+    img = Image.new("RGB", (1600, 900))
+    monkeypatch.setattr(pointer, "locate", lambda i, t: (.3, .018) if i.size == img.size else (.46, .12))
+    monkeypatch.setattr(pointer.verify, "word", lambda i, x, y: "显示" if round(x, 3) == .23 else "窗口")
+    assert pointer._bar(img, "显示") == pytest.approx((.23, .012)) and pointer._bar(img, "窗口") == (.3, .018)
+    assert pointer._bar(img, "编辑") is None
 
 
 def test_line_above_the_screen():

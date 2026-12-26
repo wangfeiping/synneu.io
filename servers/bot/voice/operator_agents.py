@@ -164,8 +164,8 @@ class ZeroClawVoiceAgent(Agent):
 
     screen: ScreenShare | None = None
 
-    def __init__(self, poster: "Poster | None", caller: str) -> None:
-        super().__init__(instructions="（由 ZeroClaw 处理）")
+    def __init__(self, poster: "Poster | None", caller: str, instructions: str = "（由 ZeroClaw 处理）") -> None:
+        super().__init__(instructions=instructions)
         self.poster, self.caller = poster, caller
         self.zc = ZeroClaw()
         self.sid: str | None = None
@@ -263,6 +263,7 @@ class ZeroClawVoiceAgent(Agent):
             try:
                 handlers = TurnHandlers(on_text=on_text, on_tool_start=on_tool_start, on_tool_end=on_tool_end,
                                         on_permission=on_permission)
+                self.sid = self.sid or await self.zc.new_session()     # 先拿到会话编号，第一轮进行中也能中断
                 self.sid, r = await self.zc.prompt(self.sid, VOICE_PREFIX + text, handlers)
                 if r.get("stopReason") != "cancelled" and zc_bridge.needs_nudge("".join(said), asked):
                     log.warning("no tool called, nudging: %s", "".join(said)[:100])
@@ -337,6 +338,8 @@ class ZeroClawVoiceAgent(Agent):
 
     async def aclose(self) -> None:
         if self.sid:
+            if self.task and not self.task.done():      # 挂断就停下：不先取消，ZeroClaw 会在后台一直做下去
+                await self.zc.cancel(self.sid)
             await self.zc.close_session(self.sid)
         await self.zc.close()
 

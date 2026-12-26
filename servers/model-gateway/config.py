@@ -24,6 +24,10 @@ class Provider:
     max_concurrency: int = 0
     reserved_realtime: int = 0
 
+    @property
+    def missing_key(self) -> bool:
+        return self.type in ("anthropic", "gemini") and not self.api_key
+
 
 @dataclass
 class Model:
@@ -32,6 +36,11 @@ class Model:
     model: str
     kind: str = "chat"
     defaults: dict = field(default_factory=dict)
+    # 供应商的次数限制（按实际模型计算，几个名字指向同一个模型时合在一起）；0 = 不限
+    rpm: int = 0                    # 每分钟，超出时排队
+    rpd: int = 0                    # 每天，用完当天拒绝
+    timeout: float = 0              # 等多少秒没有开始回答就放弃这一次；0 = 不限
+    retries: int = 0                # 超时、限流、上游故障时最多重试几次（重试也占次数）
 
 
 @dataclass
@@ -67,7 +76,7 @@ class Config:
         raw = _expand(yaml.safe_load(Path(path).read_text()))
         providers = {}
         for n, p in raw["providers"].items():
-            if p["type"] not in ("openai", "anthropic", "duplex"):
+            if p["type"] not in ("openai", "anthropic", "duplex", "gemini"):
                 raise ValueError(f"供应商 {n}：未知类型 {p['type']}")
             providers[n] = Provider(name=n, **{**p, "base_url": p["base_url"].rstrip("/")})
         models = {}

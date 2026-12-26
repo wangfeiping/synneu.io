@@ -7,7 +7,13 @@ import heapq
 import itertools
 import sqlite3
 import time
+from collections import deque
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from common import ApiError
+from config import Model
 
 
 class Gate:
@@ -53,6 +59,49 @@ class Gate:
                 fut.set_result(None)
             else:
                 return
+
+
+class Budget:
+    """供应商的每分钟、每天次数限制。每次真正发出的请求都算，包括重试；记在数据库里，网关重启后仍然有效。"""
+
+    ZONE = ZoneInfo("America/Los_Angeles")      # Gemini 按太平洋时间的零点重置
+
+    def __init__(self, db: sqlite3.Connection) -> None:
+        self.db = db
+        self.recent: dict[str, deque[float]] = {}
+        db.execute("CREATE TABLE IF NOT EXISTS attempts (ts REAL, model TEXT)")
+        db.execute("CREATE INDEX IF NOT EXISTS attempts_model_ts ON attempts (model, ts)")
+        db.execute("DELETE FROM attempts WHERE ts < ?", (time.time() - 3 * 86400,))
+        db.commit()
+
+    @staticmethod
+    def key(m: Model) -> str:
+        return f"{m.provider.name}/{m.model}"
+
+    def used_today(self, m: Model) -> int:
+        start = datetime.now(self.ZONE).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        return self.db.execute("SELECT COUNT(*) FROM attempts WHERE model = ? AND ts >= ?", (self.key(m), start)).fetchone()[0]
+
+    async def take(self, m: Model) -> None:
+        if not (m.rpm or m.rpd):
+            return
+        k = self.key(m)
+        if k not in self.recent:
+            self.recent[k] = deque(r[0] for r in self.db.execute(
+                "SELECT ts FROM attempts WHERE model = ? AND ts > ? ORDER BY ts", (k, time.time() - 60)))
+        q = self.recent[k]
+        while True:
+            if m.rpd and (used := self.used_today(m)) >= m.rpd:
+                raise ApiError(429, f"{m.model} 今天的次数已用完（{used}/{m.rpd}），太平洋时间零点重置", "quota_exceeded")
+            now = time.time()
+            while q and q[0] <= now - 60:
+                q.popleft()
+            if not m.rpm or len(q) < m.rpm:
+                break
+            await asyncio.sleep(q[0] + 60.05 - now)
+        q.append(now)
+        self.db.execute("INSERT INTO attempts VALUES (?, ?)", (now, k))
+        self.db.commit()
 
 
 class Usage:

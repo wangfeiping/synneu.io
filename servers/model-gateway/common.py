@@ -16,9 +16,9 @@ class ApiError(Exception):
         self.status, self.message, self.code = status, message, code
 
 
-def authenticate(req: Request) -> Client:
+def authenticate(req: Request, key_header: str = "x-api-key") -> Client:
     auth = req.headers.get("authorization", "")
-    token = auth[7:].strip() if auth.lower().startswith("bearer ") else req.headers.get("x-api-key", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else req.headers.get(key_header, "")
     client = req.app.state.cfg.client_for(token) if token else None
     if client is None:
         raise ApiError(401, "令牌无效", "authentication_error")

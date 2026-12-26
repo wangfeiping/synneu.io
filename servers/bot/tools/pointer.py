@@ -158,7 +158,7 @@ def _aim(targets: list[str], then: str, note: str = "", confirm: bool = False) -
             continue                      # 找的时候已经核对过列标和行号
         look, seen = describe(s.target), describe(s.target, check=True)
         ok, inside = verify.spot(img, s.x, s.y, seen)
-        if not ok and (p := locate(img, look, f"注意：({s.x * 1000:.0f}, {s.y * 1000:.0f}) 处是“{inside}”，不是它。")):
+        if not ok and (p := locate(img, look, f"注意：y={s.y * 1000:.0f}、x={s.x * 1000:.0f} 处是“{inside}”，不是它。")):
             s.x, s.y = p
             ok, inside = verify.spot(img, s.x, s.y, seen)
         if not ok:
@@ -207,35 +207,35 @@ APP_MENU = "应用菜单"             # 苹果图标右边、用应用名字命�
 
 
 def _bar(img: Image.Image, name: str) -> tuple[float, float] | None:
-    """菜单栏里的一个菜单。整张截图里字太小，漏看了就把菜单栏放大再找一次。"""
+    """菜单栏里的一个菜单。整屏和放大的菜单栏都可能偏到旁边一个（实测各错一部分），所以念出来对上了才算找到。"""
     if name == APP_MENU:                    # 总在这个位置，不用认名字（“Safari浏览器”多写一个空格就找不到）
         return .036, .013
-    want = f"菜单栏的“{name}”菜单"
-    if (p := locate(img, want)) and p[1] <= .05:
-        return p
-    w, h = int(img.width * .5), int(img.height * .1)
-    if p := locate(img.crop((0, 0, w, h)).resize((w * 2, h * 2), Image.LANCZOS), want):
-        p = p[0] * .5, p[1] * .1
-        return p if p[1] <= .05 and _same(name, verify.word(img, *p)) else None
+    want, w, h = f"菜单栏的“{name}”菜单", int(img.width * .5), int(img.height * .1)
+    for zoom in (False, True):
+        p = locate(img.crop((0, 0, w, h)).resize((w * 2, h * 2), Image.LANCZOS) if zoom else img, want)
+        if p and zoom:
+            p = p[0] * .5, p[1] * .1
+        if p and p[1] <= .05 and _same(name, verify.word(img, *p)):
+            return p
     return None
 
 
 def _item(img: Image.Image, up: str, item: str, left: int = 0, box: tuple[int, int, int, int] | None = None) -> tuple[tuple[float, float] | None, str]:
     """菜单里的一项（位置，念出来的文字）。看图常常偏一行，念出来不对就看看上下两行。box 是打开菜单后变化的范围。"""
-    p = locate(img, f"“{up}”菜单里的“{item}”")
-    if not p and box:                       # 整屏里字太小会漏看（Final Cut Pro 的“播放”每次都漏）：只看菜单那一块，放大再找
-        l, t, r, b = box
-        c = img.crop(box)
-        if p := locate(c.resize((c.width * 2, c.height * 2), Image.LANCZOS), f"菜单里的“{item}”"):
-            p = (l + p[0] * (r - l)) / img.width, (t + p[1] * (b - t)) / img.height
-    if not p:
-        return None, ""
     first = ""
-    for dy in (0, -ROW, ROW):
-        read = verify.line(img, p[0], p[1] + dy, left)
-        if _same(item, read):
-            return (p[0], p[1] + dy), read
-        first = first or read
+    for zoom in ((True, False) if box else (False,)):       # 整屏里字太小，会漏看或认成别的：先只看菜单那一块，放大了找
+        if zoom:
+            l, t, r, b = box
+            c = img.crop(box)
+            if p := locate(c.resize((c.width * 2, c.height * 2), Image.LANCZOS), f"菜单里的“{item}”"):
+                p = (l + p[0] * (r - l)) / img.width, (t + p[1] * (b - t)) / img.height
+        else:
+            p = locate(img, f"“{up}”菜单里的“{item}”")
+        for dy in (0, -ROW, ROW) if p else ():
+            read = verify.line(img, p[0], p[1] + dy, left)
+            if _same(item, read):
+                return (p[0], p[1] + dy), read
+            first = first or read
     return None, first
 
 

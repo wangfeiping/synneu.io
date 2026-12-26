@@ -81,6 +81,28 @@ agent 有会话、会执行工具、会停下来等确认，所以不放在聊�
 - 多步工具调用时，思考内容由网关暂存在内存里，下一步自动带回；网关重启后，正在进行的那一次会缺少思考内容；
 - 请求被安全分类器拒绝时，由 Anthropic 自动换模型继续（`fallbacks: default`）；仍被拒绝则 `finish_reason` 为 `content_filter`。
 
+## 只用 Gemini API（Mac mini）
+
+`config.gemini.yaml` 把聊天、看图、语音识别全部指向 Gemini，不用任何本地模型。在 Mac 上：
+
+```bash
+# .env 里写好 GEMINI_API_KEY，GATEWAY_TOKEN 会自动生成
+./deploy/install-macos.sh       # launchd 服务 io.synneu.model-gateway，只监听 127.0.0.1:50004
+```
+
+供应商类型 `gemini` 由网关处理的差别（`gemini.py`）：
+
+- 多步工具调用必须带回签名，否则 400：网关按 tool_call id 暂存并补回；找不到时填官方的跳过值；
+- 流式返回工具调用时，把 `finish_reason` 改成 `tool_calls`，并补上 `index`；
+- `/v1/audio/transcriptions` 转成 Interactions API；没有接语音合成（通话用 Live 直接出声）；
+- 流式回答偶尔中途断掉：收完整再转发，断了就重试，所以文字不是逐字出现；
+- 通话用的 Gemini Live：地址和 Google 的一样（`/ws/…BidiGenerateContent`），`x-goog-api-key` 填网关令牌，网关换成真正的密钥。
+
+`models` 里可以写供应商的次数限制（按实际模型合计，重试也算）：`rpm` 每分钟次数，超出时排队；`rpd` 每天次数，用完当天返回 429，
+按太平洋时间零点重置；`timeout` 多少秒没有开始回答就放弃；`retries` 超时、限流、上游故障时的重试次数。今天已用的次数见 `GET /v1/usage` 的 `requests_today`。
+
+免费档的内容会被 Google 用于改进产品，只适合测试。
+
 ## 测试
 
 ```bash

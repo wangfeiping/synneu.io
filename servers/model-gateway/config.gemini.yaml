@@ -1,0 +1,18 @@
+# 只用 Gemini API 的配置（Mac mini，GATEWAY_CONFIG 指向本文件）。格式说明见 config.yaml。
+# rpm / rpd 是 2026-12-26 在 AI Studio 查到的免费档限额（aistudio.google.com/rate-limit），rpm 留了一点余量。
+providers:
+  gemini:
+    type: gemini
+    base_url: "${GEMINI_URL:-https://generativelanguage.googleapis.com/v1beta}"
+    api_key: ${GEMINI_API_KEY:-}
+
+models:
+  chat-default: {provider: gemini, model: gemini-3.5-flash-lite, defaults: {reasoning_effort: none}, rpm: 14, rpd: 500, timeout: 40, retries: 2}
+  # 看图定位 3.1 比 3.5 准，而且额度分开算；它偶尔一直不回答，所以超时短一些
+  vision: {provider: gemini, model: gemini-3.1-flash-lite, defaults: {reasoning_effort: none}, rpm: 14, rpd: 500, timeout: 8, retries: 3}
+  stt: {provider: gemini, model: gemini-transcribe-1, kind: stt, rpm: 28, rpd: 300, timeout: 30, retries: 1}
+  # 通话：直接听和说（/ws/…BidiGenerateContent，和 Google 的接口一样）。免费档不限次数，每分钟 65K token
+  live: {provider: gemini, model: "${LIVE_MODEL:-gemini-4-live}", kind: live}
+
+clients:
+  mac: {token: "${GATEWAY_TOKEN:-}", models: [chat-default, vision, stt, live], agent_host: mac}

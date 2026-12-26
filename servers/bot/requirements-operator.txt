@@ -7,3 +7,5 @@ pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
 pyobjc-framework-libdispatch==13.1; sys_platform == "darwin"
 # 通话中“看屏幕”（tools/screen_capture.py，仅 macOS）
 pyobjc-framework-ScreenCaptureKit==13.1; sys_platform == "darwin"
+# 通话用 Gemini Live（voice/live_agent.py，仅 macOS）
+livekit-plugins-google==1.9.6; sys_platform == "darwin"

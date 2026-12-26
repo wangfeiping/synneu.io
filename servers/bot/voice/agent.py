@@ -4,7 +4,7 @@
   python -m voice.agent dev        # 开发模式（热重载、详细日志）
 
 - rtc-auth 按房间里的 AI 账号派发（profile 的 voice.agent_name 对应 docker-compose.yml 的 VOICE_AGENTS），以本 bot 的身份入房；
-- 识别、合成、模型都通过模型网关，本机只跑断句（VAD）；
+- 识别、合成、模型都通过模型网关，本机只跑断句（VAD）；profile 写了 voice.live 时改用 Gemini Live 直接听和说，见 live_agent.py；
 - 只聊天的 bot（@voice）谁都能打；能操作本机的 bot（@mac、@ubuntu）只接听指定账号的电话，见 operator_agents.py；
 - 通话文字记录发回发起通话的 Matrix 房间。
 """
@@ -32,6 +32,11 @@ if OPERATOR:
     from tools import screen_capture
     from voice import operator_agents
     from voice.screen_share import ScreenShare
+LIVE = VOICE.get("live") or ""
+if LIVE:
+    if BRAIN != "zeroclaw":
+        raise SystemExit("voice.live 要和 brain: zeroclaw 一起用")
+    from voice import live_agent
 
 log = logging.getLogger("bot.voice")
 logging.getLogger().handlers.clear()         # livekit 有自己的日志输出（子进程的也由它转发），避免每行出现两次
@@ -67,6 +72,8 @@ class TranscriptPoster:
 
 
 def prewarm(proc: JobProcess) -> None:
+    if LIVE:
+        return
     # min_silence_duration：静音多久算一句话结束（默认 0.55s）；越小响应越快，但越容易把停顿当成说完
     proc.userdata["vad"] = silero.VAD.load(min_silence_duration=float(os.environ.get("VAD_MIN_SILENCE", "0.35")))
 
@@ -98,6 +105,10 @@ async def entrypoint(ctx: JobContext) -> None:
     if OPERATOR and caller not in ALLOWED_USERS:
         # 能操作本机的 bot 只为指定账号服务：其他人打来时只说明一句就挂断
         log.warning("caller %s is not allowed, leaving", caller)
+        if LIVE:
+            await ctx.delete_room()
+            ctx.shutdown()
+            return
         session = AgentSession(tts=make_tts())
         await session.start(agent=Agent(instructions="只说一句话然后结束"), room=ctx.room)
         await session.say("抱歉，我只接受指定账号的语音指令。", allow_interruptions=False)
@@ -114,7 +125,7 @@ async def entrypoint(ctx: JobContext) -> None:
             log.warning("matrix poster disabled: %s", e)
             poster = None
 
-    session = AgentSession(
+    session = AgentSession(llm=live_agent.make_model(LIVE)) if LIVE else AgentSession(
         vad=ctx.proc.userdata["vad"],
         stt=openai.STT(base_url=GATEWAY_URL, api_key=GATEWAY_TOKEN, model="stt", language="zh", use_realtime=False),
         llm=openai.LLM(base_url=GATEWAY_URL, api_key=GATEWAY_TOKEN, model=LLM_MODEL, reasoning_effort="none"),
@@ -128,7 +139,11 @@ async def entrypoint(ctx: JobContext) -> None:
         },
     )
 
-    if ZEROCLAW:
+    if LIVE:
+        agent = live_agent.LiveAgent(poster, caller)
+        session.on("user_input_transcribed", agent.heard)
+        ctx.add_shutdown_callback(agent.aclose)
+    elif ZEROCLAW:
         agent = operator_agents.ZeroClawVoiceAgent(poster, caller)
         ctx.add_shutdown_callback(agent.aclose)
     elif OPERATOR:
@@ -141,7 +156,14 @@ async def entrypoint(ctx: JobContext) -> None:
         async def note(text: str) -> None:
             if poster:
                 await poster.send(text, tool=True)
-        share = agent.screen = ScreenShare(ctx.room, caller, note, session.say)
+
+        def say(text: str) -> None:
+            if LIVE:
+                saying.append(asyncio.create_task(agent.tell(f"告诉用户：{text}")))
+            else:
+                session.say(text)
+        saying: list[asyncio.Task] = []
+        share = agent.screen = ScreenShare(ctx.room, caller, note, say)
         ctx.add_shutdown_callback(share.aclose)
 
     @session.on("conversation_item_added")
@@ -176,7 +198,11 @@ async def entrypoint(ctx: JobContext) -> None:
     await session.start(agent=agent, room=ctx.room)
     if share:
         await share.setup()
-    await session.say(VOICE.get("greeting") or f"你好，我是{DISPLAY_NAME}。")
+    greeting = VOICE.get("greeting") or f"你好，我是{DISPLAY_NAME}。"
+    if LIVE:
+        await agent.tell(f"电话刚接通。只说这一句，然后等用户说话：{greeting}")
+    else:
+        await session.say(greeting)
 
 
 if __name__ == "__main__":

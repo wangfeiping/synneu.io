@@ -10,11 +10,13 @@ import asyncio
 import hmac
 import logging
 import os
+import threading
 
 import httpx
 from aiohttp import web
 
 import tools
+from tools import news
 from agents.notify import notify_room
 from core.bot import mx
 from core.settings import ALLOWED_USERS, CONFIRM_MODE
@@ -39,10 +41,23 @@ def _list() -> list[dict]:
     return out
 
 
-async def _call(name: str, args: dict) -> dict:
+_running: dict[object, threading.Event] = {}       # 正在执行的调用：请求编号 → 要求停下
+
+
+async def _call(name: str, args: dict, rid: object = None, gone=lambda: False) -> dict:
     if name not in NAMES:
         return {"content": [{"type": "text", "text": f"没有这个工具：{name}"}], "isError": True}
-    r = await asyncio.to_thread(tools.execute, name, args, who=",".join(sorted(ALLOWED_USERS)), via="zeroclaw", approved=True)
+    stop = _running[rid] = threading.Event()
+    news.STOP.set(stop)                  # to_thread 会带上当前的上下文
+    try:
+        job = asyncio.ensure_future(asyncio.to_thread(tools.execute, name, args, who=",".join(sorted(ALLOWED_USERS)), via="zeroclaw", approved=True))
+        while not (await asyncio.wait({job}, timeout=0.5))[0]:
+            if gone() and not stop.is_set():        # ZeroClaw 取消时直接断开连接，不发通知
+                log.info("%s: caller is gone, stopping", name)
+                stop.set()
+        r = job.result()
+    finally:
+        _running.pop(rid, None)
     if r.image_png and (room := notify_room()):
         try:
             await mx.send_image(room, r.image_png)
@@ -62,6 +77,9 @@ async def _handle(req: web.Request) -> web.Response:
     except (ValueError, KeyError, TypeError, AttributeError):
         return web.Response(status=400)
     if rid is None:                      # 通知，不需要回答
+        if method == "notifications/cancelled" and (ev := _running.get(p.get("requestId"))):
+            log.info("cancelled: %s", p.get("requestId"))
+            ev.set()
         return web.Response(status=202)
     if method == "initialize":
         result = {"protocolVersion": p.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
@@ -71,7 +89,7 @@ async def _handle(req: web.Request) -> web.Response:
     elif method == "tools/list":
         result = {"tools": _list()}
     elif method == "tools/call":
-        result = await _call(p.get("name", ""), p.get("arguments") or {})
+        result = await _call(p.get("name", ""), p.get("arguments") or {}, rid, lambda: req.transport is None or req.transport.is_closing())
     else:
         return web.json_response({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "method not found"}})
     return web.json_response({"jsonrpc": "2.0", "id": rid, "result": result})

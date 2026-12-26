@@ -3,6 +3,13 @@
 配置 `profiles/mac.yaml`，以 **`@mac:synneu.io`** 的身份加入私有通信网络，用**文字或语音**操作这台 Mac 的终端和应用。
 Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 model-gateway。总体结构和安全规则见 [`../README.md`](../README.md)。
 
+也可以完全不用 Ubuntu，只用 Gemini API（测试中，2026-12-26）：在 Mac 上安装 [`../../macos`](../../macos/README.md)（Matrix、LiveKit、rtc-auth）和
+[`../../model-gateway/deploy/install-macos.sh`](../../model-gateway/deploy/install-macos.sh)（网关），`.env` 里三个地址都改成 `127.0.0.1`，并设置：
+
+- `VISION_MODEL=vision`；
+- `VOICE_LIVE_MODEL=gemini-4-live`：通话由 Gemini Live 直接听和说，要做的事转给 ZeroClaw（`voice/live_agent.py`）。任务在后台做，期间可以继续说话；
+  说“停”或挂断都会停下任务。ZeroClaw 的结果原文也会发到聊天里，和 AI 转述的可以对照。
+
 | launchd 服务 | 程序 | 作用 |
 |---|---|---|
 | `io.synneu.macbot.text` | `main.py` | 文字 |

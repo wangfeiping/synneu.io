@@ -49,9 +49,9 @@ def test_find(monkeypatch):
 def test_look(monkeypatch):
     say = lambda t: monkeypatch.setattr(news.gateway, "ask_image_sync", lambda *a, **k: t)
     img = Image.new("RGB", (100, 100))
-    say('{"video": true, "box": [16, 79, 662, 832], "ad": false, "blocked": ""}')
+    say('{"video": true, "box_2d": [79, 16, 832, 662], "ad": false, "blocked": ""}')
     assert news.look(img)["video"] and news.look(img)["box"] == (.016, .079, .662, .832)
-    for t in ("看不清", '{"video": true, "box": []}', '{"video": true, "box": [500, 500, 510, 510]}'):
+    for t in ("看不清", '{"video": true, "box_2d": []}', '{"video": true, "box_2d": [500, 500, 510, 510]}'):
         say(t)
         assert not news.look(img)["video"]
 
@@ -241,3 +241,42 @@ def test_tiktok_is_unmuted_and_cropped(page, monkeypatch):
     page["acts"].clear()
     news.capture("https://www.tiktok.com/@bbcnews/video/1", "x", sound=False)
     assert [a[0] for a in page["acts"]] == ["open", "screencapture", "click"]
+
+
+@pytest.mark.parametrize("how", ["notify", "disconnect"])
+def test_stop_in_the_middle(monkeypatch, how):
+    """ZeroClaw 取消时发来 notifications/cancelled，或直接断开连接：正在等待的录制马上停下。"""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from agents import desktop_mcp as m
+    monkeypatch.setattr(m, "TOKEN", "t")
+
+    def slow(name, args, **kw):
+        try:
+            news._wait(5)
+        except news.Bad as e:
+            return SimpleNamespace(text=str(e), image_png=None)
+    monkeypatch.setattr(m.tools, "execute", slow)
+
+    closed = []
+
+    def post(body):
+        async def js():
+            return body
+        return m._handle(SimpleNamespace(headers={"Authorization": "Bearer t"}, json=js, transport=SimpleNamespace(is_closing=lambda: bool(closed))))
+
+    async def go():
+        t = asyncio.create_task(post({"id": 7, "method": "tools/call", "params": {"name": "capture_news", "arguments": {}}}))
+        await asyncio.sleep(.05)
+        await post({"method": "notifications/cancelled", "params": {"requestId": 8}})
+        await asyncio.sleep(.05)
+        assert not t.done()
+        if how == "notify":
+            await post({"method": "notifications/cancelled", "params": {"requestId": 7}})
+        else:
+            closed.append(1)
+        r = await asyncio.wait_for(t, 2)
+        assert "用户要求停下" in json.loads(r.text)["result"]["content"][0]["text"] and not m._running
+    asyncio.run(go())

@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import socket
 import time
 from contextlib import asynccontextmanager
@@ -34,10 +35,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 import agents
 import claude
+import gemini
 import tts
 from common import MAX_BODY, ApiError, authenticate, read_body, read_json
 from config import Client, Config, Model
-from limits import Gate, Usage
+from limits import Budget, Gate, Usage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -50,6 +52,8 @@ async def lifespan(app: FastAPI):
     app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10), limits=httpx.Limits(max_connections=200))
     app.state.gates = {n: Gate(p.max_concurrency, p.reserved_realtime) for n, p in cfg.providers.items()}
     app.state.usage = Usage(Path(os.environ.get("STATE_DIR", "/state")) / "usage.db")
+    app.state.budget = Budget(app.state.usage.db)
+    app.state.signatures = gemini.Signatures()
     app.state.claude = {n: anthropic.AsyncAnthropic(api_key=p.api_key, base_url=p.base_url)
                         for n, p in cfg.providers.items() if p.type == "anthropic" and p.api_key}
     app.state.replies = claude.ReplyCache()
@@ -82,7 +86,7 @@ def pick_model(client: Client, name: str | None, kind: str) -> Model:
     m: Model = app.state.cfg.models[name]
     if m.kind != kind:
         raise ApiError(400, f"模型 {name} 不能用于这个接口")
-    if m.provider.type == "anthropic" and not m.provider.api_key:
+    if m.provider.missing_key:
         raise ApiError(503, f"模型 {name} 未启用：网关没有配置 {m.provider.name} 的 API 密钥", "provider_not_configured")
     if m.provider.paid:
         used, limit = app.state.usage.paid_today(client.name), client.paid_tokens_per_day
@@ -192,13 +196,32 @@ async def upstream(call: Call, path: str, headers: dict | None = None, **kw) -> 
     h = {**(headers or {})}
     if p.type == "anthropic":
         h["x-api-key"] = p.api_key
-    elif p.api_key:
+    elif p.api_key and "x-goog-api-key" not in h:
         h["Authorization"] = f"Bearer {p.api_key}"
-    http: httpx.AsyncClient = app.state.http
-    r = await http.send(http.build_request("POST", f"{p.base_url}{path}", headers=h, **kw), stream=True)
+    m, http = call.model, app.state.http
+    for left in range(m.retries, -1, -1):
+        await app.state.budget.take(m)
+        try:
+            async with asyncio.timeout(m.timeout or None):
+                r = await http.send(http.build_request("POST", f"{p.base_url}{path}", headers=h, **kw), stream=True)
+                bad = (await r.aread()).decode(errors="replace") if r.status_code >= 400 else ""
+        except (TimeoutError, httpx.TransportError) as e:
+            log.warning("%s 没有回应（%s），%s", m.model, type(e).__name__, "重试" if left else "放弃")
+            if left:
+                continue
+            if isinstance(e, TimeoutError):
+                raise ApiError(504, f"{m.name} 超过 {m.timeout:g} 秒没有回应", "upstream_timeout") from e
+            raise
+        # 每天的次数用完了，重试没有用
+        if not left or r.status_code not in (429, 500, 502, 503, 504) or "PerDay" in bad:
+            break
+        await r.aclose()
+        wait = min(float(d[1]) if (d := re.search(r'"retryDelay":\s*"([\d.]+)s"', bad)) else 2, 30)
+        log.warning("%s 返回 %s，%.0f 秒后重试", m.model, r.status_code, wait)
+        await asyncio.sleep(wait)
     call.on_close(r.aclose)
     if r.status_code >= 400:
-        text = (await r.aread()).decode(errors="replace")[:500]
+        text = bad[:500]
         log.warning("%s %s: %s", p.name, r.status_code, text)
         status = 502 if r.status_code in (401, 403) or r.status_code >= 500 else r.status_code
         raise ApiError(status, f"{call.model.name}：{text}", "upstream_error")
@@ -229,7 +252,7 @@ async def models(req: Request):
     for name in client.models:
         m: Model = app.state.cfg.models[name]
         out.append({"id": name, "object": "model", "owned_by": m.provider.name, "kind": m.kind, "paid": m.provider.paid,
-                    "available": not (m.provider.type == "anthropic" and not m.provider.api_key)})
+                    "available": not m.provider.missing_key})
     return {"object": "list", "data": out}
 
 
@@ -237,11 +260,41 @@ async def models(req: Request):
 async def usage(req: Request):
     client = authenticate(req)
     return {"client": client.name, "today": app.state.usage.today(client.name),
-            "paid_tokens_today": app.state.usage.paid_today(client.name), "paid_tokens_per_day": client.paid_tokens_per_day}
+            "paid_tokens_today": app.state.usage.paid_today(client.name), "paid_tokens_per_day": client.paid_tokens_per_day,
+            "requests_today": {m.model: f"{app.state.budget.used_today(m)}/{m.rpd}"
+                               for n in client.models if (m := app.state.cfg.models[n]).rpd}}
 
 
 def sse(obj: dict) -> bytes:
     return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
+
+
+async def gemini_events(call: Call, body: dict, include_usage: bool) -> list[bytes]:
+    """收完整个流式回答。中途断掉的（没有 finish_reason）重试；还不行就报错，不把半截回答当成完整的。"""
+    m = call.model
+    for left in range(m.retries, -1, -1):
+        r = await upstream(call, gemini.CHAT, json=body)
+        fixer, out, why = gemini.Stream(app.state.signatures), [], "没有结束标记"
+        try:
+            async with asyncio.timeout(m.timeout or None):
+                async for line in r.aiter_lines():
+                    if not line.startswith("data: {"):
+                        continue
+                    ev = fixer.fix(json.loads(line[6:]))
+                    if "error" in ev:
+                        why = str(ev["error"])[:200]
+                        break
+                    note_usage(call, ev.get("usage"))
+                    if ev.get("choices") or include_usage:
+                        call.saw_output()
+                        out.append(sse(ev))
+        except (TimeoutError, httpx.TransportError) as e:
+            why = type(e).__name__
+        await r.aclose()
+        if fixer.finished:
+            return [*out, b"data: [DONE]\n\n"]
+        log.warning("%s 的回答中途断了（%s），%s", m.model, why, "重试" if left else "放弃")
+    raise ApiError(502, f"{m.name} 的回答不完整", "upstream_error")
 
 
 @app.post("/v1/chat/completions")
@@ -277,13 +330,29 @@ async def chat(req: Request):
         return CallStream(call, events(), "text/event-stream")
 
     body["model"] = m.model
+    google = m.provider.type == "gemini"
+    if google:
+        body["messages"] = app.state.signatures.restore(body.get("messages") or [])
     if stream:
         body["stream_options"] = {**(body.get("stream_options") or {}), "include_usage": True}  # 网关总要记录用量
+    if google and stream:
+        async with running(call):
+            events = await gemini_events(call, body, include_usage)
+
+        async def whole():
+            call.finished = True        # 已经全部收到，对方提前断开也算完成
+            for e in events:
+                yield e
+        return CallStream(call, whole(), "text/event-stream")
+
     async with running(call):
-        r = await upstream(call, "/chat/completions", json=body)
+        r = await upstream(call, gemini.CHAT if google else "/chat/completions", json=body)
         if not stream:
             data = json.loads(await r.aread())
             note_usage(call, data.get("usage"))
+            if google:
+                for ch in data.get("choices") or []:
+                    app.state.signatures.save((ch.get("message") or {}).get("tool_calls"))
     if not stream:
         await call.close()
         return JSONResponse(data)
@@ -354,6 +423,15 @@ async def transcriptions(req: Request):
         files = {"file": (file.filename or "audio.wav", await file.read(), file.content_type or "application/octet-stream")}
         fields = {k: v for k, v in form.items() if isinstance(v, str)} | {"model": m.model}
     call = Call(client, m, "transcriptions")
+    if m.provider.type == "gemini":
+        async with running(call):
+            r = await upstream(call, gemini.STT, {"x-goog-api-key": m.provider.api_key},
+                               json=gemini.stt_body(m.model, files["file"][1], files["file"][2]))
+            data = json.loads(await r.aread())
+            u = data.get("usage") or {}
+            note_usage(call, {"input_tokens": u.get("total_input_tokens"), "output_tokens": u.get("total_output_tokens")})
+        await call.close()
+        return JSONResponse({"text": gemini.stt_text(data)})
     async with running(call):
         r = await upstream(call, "/audio/transcriptions", data=fields, files=files)
         content = await r.aread()
@@ -384,17 +462,62 @@ async def duplex(ws: WebSocket):
     except ApiError as e:
         await ws.send_denial_response(error_response(e))
         return
+    await relay(ws, call, m.provider.base_url)
+
+
+@app.websocket(gemini.LIVE)
+async def live(ws: WebSocket):
+    """Gemini Live（语音通话）：接口和 Google 的一样，SDK 直接连过来；网关换上真正的密钥，记录用量。第一条消息里写明模型。"""
+    try:
+        client = authenticate(ws, "x-goog-api-key")
+    except ApiError as e:
+        await ws.send_denial_response(error_response(e))
+        return
+    await ws.accept()
+    try:
+        msg = await asyncio.wait_for(ws.receive(), 10)
+        if msg["type"] != "websocket.receive":
+            return
+        setup = json.loads(msg.get("text") or msg.get("bytes") or b"")
+        want = setup["setup"]["model"].removeprefix("models/")
+        name = next((n for n in client.models if (x := app.state.cfg.models[n]).kind == "live" and want in (n, x.model)), want)
+        m = pick_model(client, name, "live")
+    except (ApiError, ValueError, KeyError, TypeError, AttributeError, asyncio.TimeoutError) as e:
+        await ws.close(1008, (e.message if isinstance(e, ApiError) else "第一条消息不是有效的 setup")[:40])
+        return
+    setup["setup"]["model"] = f"models/{m.model}"
+    call = Call(client, m, "live")
+
+    def usage(msg) -> None:
+        if (b'"usageMetadata"' if isinstance(msg, bytes) else '"usageMetadata"') in msg:
+            u = json.loads(msg).get("usageMetadata") or {}
+            call.input_tokens += u.get("promptTokenCount") or 0
+            call.output_tokens += u.get("responseTokenCount") or 0
+
+    url = re.sub(r"^http", "ws", m.provider.base_url.removesuffix("/v1beta")) + gemini.LIVE
+    await relay(ws, call, url, {"x-goog-api-key": m.provider.api_key}, json.dumps(setup), usage)
+
+
+async def relay(ws: WebSocket, call: Call, url: str, headers: dict | None = None, first: str = "", seen=lambda msg: None) -> None:
+    """接通供应商，把两边的 WebSocket 消息原样转发，直到一边断开。first 是已经收下、要先发过去的消息。"""
+    name = call.model.provider.name
     await call.start()          # 有空位，不会等待
     up = None
     try:
         try:
-            up = await websockets.connect(m.provider.base_url, max_size=None, ping_interval=None, compression=None)
+            up = await websockets.connect(url, additional_headers=headers, max_size=None, ping_interval=None, compression=None)
+            if first:
+                await up.send(first)
         except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as e:
             call.status = "error"
-            log.warning("%s: %r", m.provider.name, e)
-            await ws.send_denial_response(error_response(ApiError(502, f"{m.provider.name} 连接失败", "upstream_unavailable")))
+            log.warning("%s: %s", name, type(e).__name__)
+            if first:
+                await ws.close(1011, f"{name} 连接失败")
+            else:
+                await ws.send_denial_response(error_response(ApiError(502, f"{name} 连接失败", "upstream_unavailable")))
             return
-        await ws.accept()
+        if not first:
+            await ws.accept()
 
         async def to_model() -> None:
             while (msg := await ws.receive())["type"] == "websocket.receive":
@@ -403,6 +526,7 @@ async def duplex(ws: WebSocket):
         async def to_client() -> None:
             async for msg in up:
                 call.saw_output()
+                seen(msg)
                 await (ws.send_text(msg) if isinstance(msg, str) else ws.send_bytes(msg))
 
         a, b = asyncio.create_task(to_model()), asyncio.create_task(to_client())
@@ -412,11 +536,13 @@ async def duplex(ws: WebSocket):
             for t in (a, b):
                 t.cancel()
             await asyncio.gather(a, b, return_exceptions=True)
+        reason = ""
         if up.close_code is not None and up.close_code not in (1000, 1001):
             call.status = "error"
-            log.warning("%s 断开（%s）", m.provider.name, up.close_code)
-        try:
-            await ws.close(1011 if call.status == "error" else 1000)
+            reason = up.close_reason or ""
+            log.warning("%s 断开（%s %s）", name, up.close_code, reason)
+        try:                    # 关闭原因最多 123 字节
+            await ws.close(1011 if call.status == "error" else 1000, reason.encode()[:120].decode(errors="ignore"))
         except (RuntimeError, WebSocketDisconnect):
             pass                # 对方已经断开
     finally:
