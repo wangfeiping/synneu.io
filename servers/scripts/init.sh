@@ -36,6 +36,7 @@ fi
 # 旧版 .env 升级：补上后来新增的变量
 add_var() { grep -q "^$1=" .env || { echo "▶ .env 新增 $1"; echo "$1=$2" >> .env; }; }
 add_var SYNNEU_SERVER_HOST ""
+add_var TEST_FEATURES false
 add_var MAC_BOT_USER mac
 add_var MAC_BOT_PASSWORD "$(rand 24)"
 add_var UBUNTU_BOT_USER ubuntu

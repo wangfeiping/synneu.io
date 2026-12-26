@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../data/call_audio_capture.dart';
 import '../data/voice_call_service.dart';
 import 'im_provider.dart';
 import 'screen_view.dart';
@@ -208,6 +209,8 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
               Text(person ?? call.agentName ?? '语音助手', style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 4),
               Text(statusText, style: TextStyle(color: cs.onSurfaceVariant)),
+              if (CallAudioCapture.active && call.inCall)
+                Text('录屏可录到对方声音', style: TextStyle(fontSize: 12, color: cs.primary)),
               if (call.startedAt != null && call.inCall)
                 Text(_fmtDuration(DateTime.now().difference(call.startedAt!)),
                     style: TextStyle(color: cs.outline, fontFeatures: const [FontFeature.tabularFigures()])),

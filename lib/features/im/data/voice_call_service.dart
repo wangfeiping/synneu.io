@@ -10,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
 import '../domain/im_models.dart';
+import 'call_audio_capture.dart';
 import 'matrix_service.dart';
 
 enum CallState { idle, connecting, waitingAgent, active, ended, error }
@@ -228,6 +229,9 @@ class VoiceCallService extends ChangeNotifier {
     final url = info['url'] as String;
     // 服务端默认按 App 访问它的主机名返回地址；配置成固定地址时不换
     _livekitUrl = Uri.parse(url).host == Uri.parse(ep.rtcAuthUrl).host ? Uri.parse(url) : null;
+    if (gen != _callGen) return;
+
+    await CallAudioCapture.apply();
     if (gen != _callGen) return;
 
     final room = Room(

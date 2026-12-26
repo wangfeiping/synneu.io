@@ -37,6 +37,8 @@ class AudioRouteChannel(
     private val main = Handler(Looper.getMainLooper())
     private var wanted: String? = null // 用户/应用选定的输出，系统或 AudioSwitch 改掉后再改回来
 
+    private var mediaMode = false // 允许录屏录到通话声音：按媒体播放，不进入通话模式，输出由系统决定
+
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = notifyChanged()
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = notifyChanged()
@@ -65,6 +67,10 @@ class AudioRouteChannel(
             when (call.method) {
                 "outputs" -> result.success(outputs())
                 "select" -> result.success(select(call.arguments as String))
+                "mediaMode" -> {
+                    mediaMode = call.arguments == true
+                    result.success(null)
+                }
                 "current" -> result.success(current())
                 // 通话前台服务（锁屏保活），见 CallService
                 "startCallService" -> {
@@ -139,6 +145,7 @@ class AudioRouteChannel(
     }
 
     private fun current(): String? {
+        if (mediaMode) return wanted
         if (wanted == "bluetooth-a2dp") return if (am.mode == AudioManager.MODE_NORMAL) wanted else null
         if (Build.VERSION.SDK_INT >= 31) return am.communicationDevice?.let { kindOf(it.type) }
         @Suppress("DEPRECATION")
@@ -151,7 +158,7 @@ class AudioRouteChannel(
 
     private fun select(kind: String): Boolean {
         wanted = kind
-        if (kind == "bluetooth-a2dp") {
+        if (kind == "bluetooth-a2dp" || mediaMode) {
             if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
             @Suppress("DEPRECATION")
             run { stopSco(); am.isSpeakerphoneOn = false }

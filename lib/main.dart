@@ -7,6 +7,7 @@ import 'package:git2dart/git2dart.dart';
 import 'package:path_provider/path_provider.dart';
 import 'app/router.dart';
 import 'app/theme.dart';
+import 'features/im/data/call_audio_capture.dart';
 import 'features/im/data/private_ca.dart';
 import 'features/im/presentation/im_provider.dart';
 import 'features/im/presentation/incoming_call_page.dart';
@@ -31,6 +32,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   trustPrivateCa();
   TtsForegroundService.init();
+  await CallAudioCapture.load();
   if (Platform.isAndroid) {
     // libgit2 在 Android 上创建临时 pack 文件时依赖 HOME 环境变量。
     // Android 进程默认 HOME 为 "/" (只读根目录)，导致 fetch/push 报
