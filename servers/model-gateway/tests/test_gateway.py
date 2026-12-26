@@ -62,7 +62,33 @@ def test_audio(gw):
     assert r.json() == {"text": "你好"}
     assert seen[0] == {"path": "stt", "model": "sense", "language": "zh", "bytes": 3}
     r = gw.post("/v1/audio/speech", headers=h(T_BOT), json={"input": "x"})
-    assert r.content == b"\x01\x02\x03\x04" and seen[1]["body"]["model"] == "koko"
+    assert r.content == b"\x01\x02\x03\x04" and seen[1]["body"] == {"model": "koko", "input": "x", "voice": "50"}
+
+
+def test_speech_defaults(gw):
+    def sent(**body):
+        assert gw.post("/v1/audio/speech", headers=h(T_BOT), json=body).status_code == 200
+        return seen[-1]["body"]
+    assert sent(input="x", voice="default")["voice"] == "50" and sent(input="x", voice="7")["voice"] == "7"
+    b = sent(model="clone", input="打开 TikTok", voice="default", response_format="pcm", stream_format="sse")
+    assert b == {"model": "q3", "input": "打开 TikTok", "response_format": "pcm", "lang": "zh", "stream_format": "audio", "speaker_ref_b64": "cmVm"}
+    assert "stream_format" not in sent(model="clone", input="x", response_format="wav")
+    for text, lang in (("Hello, 2026.", "en"), ("明日の会議です", "ja"), ("コーヒー", "ja"), ("안녕", "ko"), ("史蒂夫・乔布斯", "zh")):
+        assert sent(model="clone", input=text)["lang"] == lang
+    assert sent(model="clone", input="東京駅", lang="ja")["lang"] == "ja"
+
+
+def test_tts_alias(monkeypatch, tmp_path):
+    from config import Config
+    src = "providers: {p: {type: openai, base_url: x}}\nclients: {}\nmodels:\n  tts: {alias: '${TTS_MODEL:-a}'}\n  a: {provider: p, model: ma, kind: tts}\n  b: {provider: p, model: mb, kind: tts}\n"
+    (f := tmp_path / "c.yaml").write_text(src)
+    assert Config.load(f).models["tts"].model == "ma"
+    monkeypatch.setenv("TTS_MODEL", "b")
+    m = Config.load(f).models["tts"]
+    assert (m.name, m.model, m.kind) == ("tts", "mb", "tts")
+    monkeypatch.setenv("TTS_MODEL", "nope")
+    with pytest.raises(ValueError):
+        Config.load(f)
 
 
 TOOLS = [{"type": "function", "function": {"name": "run", "description": "d", "parameters": {"properties": {"c": {"type": "string"}}}}}]

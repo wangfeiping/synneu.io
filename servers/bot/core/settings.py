@@ -15,6 +15,8 @@ from pathlib import Path
 
 import yaml
 
+from core.rules import MOUSE_FIRST
+
 ROOT = Path(__file__).resolve().parent.parent
 _VAR = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}")
 
@@ -80,6 +82,8 @@ CONFIRM_MODE: str = _p.get("confirm") or "risky"                            # ri
 WORK_DIR = os.path.expanduser(_p.get("work_dir") or "~")
 AGENTS: dict = _p.get("agents") or {}   # 提供给网关的 agent：{host: 网关里登记的主机名, offer: [local | zeroclaw | claude]}
 VOICE: dict = {k: v.replace("{name}", DISPLAY_NAME) for k, v in (_p.get("voice") or {}).items()}     # 接听通话：{agent_name: rtc-auth 派发用的名字, greeting: 接通后说的第一句话}
+if {"macos", "desktop"} & set(TOOLS):
+    SYSTEM_PROMPT += "\n\n" + MOUSE_FIRST
 OPERATOR = bool(AGENTS or TOOLS or CLAUDE_CODE or BRAIN != "none")
 
 if BRAIN not in ("none", "local", "zeroclaw"):

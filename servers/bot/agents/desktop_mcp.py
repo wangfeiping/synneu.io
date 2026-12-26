@@ -17,14 +17,17 @@ from aiohttp import web
 import tools
 from agents.notify import notify_room
 from core.bot import mx
-from core.settings import ALLOWED_USERS
+from core.settings import ALLOWED_USERS, CONFIRM_MODE
 
 log = logging.getLogger("bot.mcp")
 TOKEN = os.environ.get("DESKTOP_MCP_TOKEN", "")
 PORT = int(os.environ.get("DESKTOP_MCP_PORT", "42618"))
-NAMES = ("mouse_move", "mouse_click", "mouse_drag", "mouse_scroll", "screenshot")
+NAMES = ("mouse_move", "mouse_click", "mouse_drag", "mouse_scroll", "screenshot", "open_app", "open_url", "type_text", "menu_click", "scroll_table", "resize_cells", "read_table",
+         "list_media", "make_video", "open_apps", "find_news", "capture_news")
 FIRST_MOVE = {"mouse_click": "必须先用 mouse_move 把鼠标移到同一个 target 上（用户会看到标出位置的截图），再调用它；系统会请用户确认。",
               "mouse_drag": "第一次调用只定位并截图给用户看，用同样的参数再调用一次才拖动；两次系统都会请用户确认。"}
+if CONFIRM_MODE == "never":
+    FIRST_MOVE = dict.fromkeys(FIRST_MOVE, "直接调用，不用先截图或移动鼠标：程序会自己找到位置并操作。")
 _runner: web.AppRunner | None = None
 
 

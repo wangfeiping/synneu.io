@@ -59,7 +59,7 @@
 
 | 办法 | 不选的原因 |
 |---|---|
-| Tailscale | 手机要一直开 VPN，会占用唯一的 VPN 位置；锁屏稳定性没有验证。可在中转机准备好之前临时用 |
+| Tailscale | 使用期间手机要开 VPN，会占用唯一的 VPN 位置；锁屏稳定性没有验证。**先试用它**（见下面的 Tailscale TODO），通过后再决定还要不要做中转机 |
 | Cloudflare Tunnel | 只能转发网页类流量，通话声音还是要另找中转 |
 | 整套服务搬到云上 | 需要 GPU，费用高，数据也离开家里 |
 
@@ -131,6 +131,61 @@
 
 ---
 
+# TODO：用 Tailscale 远程访问（2026-12-24 规划，未安装）
+
+目标：路由器不开放任何端口，在外面也能远程登录 Ubuntu 和 Mac mini、使用 synneu。先于上面的中转机方案试用。
+
+## 1. 方案
+
+家里只在 Ubuntu 上安装，作为子网路由转发到 mini；手机和外出用的电脑装客户端，仍用原来的局域网地址访问。
+
+```
+手机 / 电脑 ──Tailscale 加密隧道──▶ Ubuntu（synneu 服务、SSH）──局域网──▶ Mac mini（SSH、屏幕共享）
+```
+
+- **服务端应该不用改**：现有证书包含 Ubuntu 的局域网地址，LiveKit 公布的也是它。App 填局域网地址。
+- **只转发 Ubuntu 和 mini 两个地址（/32）**，不暴露家里其他设备，也减少和外面 Wi-Fi 的网段冲突。
+- **mini 暂时不装**：不装也能访问。FileVault 解锁前，装在 mini 上的 Tailscale 无论哪个版本都启动不了，只能靠 Ubuntu 转发去解锁。
+  以后想在 Ubuntu 出故障时有备用入口再装：图形版要登录桌面后才运行；开源版 `tailscaled` 可注册为系统服务，解锁后不登录桌面也能用。
+- **手机按需连接**：聊天、通话、远程登录时打开，用完可以断开。断开期间在外面收不到消息和提醒，有时限的确认请求可能过期；在家连 Wi-Fi 时不需要它。
+
+## 2. 安装步骤
+
+- [ ] 在 tailscale.com 用现有账号（Google、GitHub 等）登录，选个人版（免费，仅限非商业用途）。给**那个账号**开启两步验证。
+- [ ] Ubuntu（要 sudo）：
+  ```
+  curl -fsSL https://tailscale.com/install.sh | sh
+  printf 'net.ipv4.ip_forward=1\nnet.ipv6.conf.all.forwarding=1\n' | sudo tee /etc/sysctl.d/99-tailscale.conf
+  sudo sysctl -p /etc/sysctl.d/99-tailscale.conf
+  sudo tailscale up --advertise-routes=<Ubuntu 局域网 IP>/32,<mini 局域网 IP>/32
+  ```
+- [ ] 管理后台（login.tailscale.com/admin/machines）中的 Ubuntu：批准上面两条路由（Edit route settings）；关闭密钥过期（Disable key expiry）。
+- [ ] 手机和外出用的电脑安装客户端，登录同一个账号。Linux 电脑另外执行 `sudo tailscale set --accept-routes`。
+- [ ] 外出用的电脑：配置能登录 Ubuntu 和 mini 的 SSH 密钥，并先在家里连接一次，记下主机指纹。
+- [ ] 确认 Ubuntu 停电后能自动开机，且启动时不需要输硬盘密码：它是唯一的入口。
+
+## 3. 验证
+
+手机关掉 Wi-Fi，用流量连接；电脑用手机热点。
+
+- [ ] App 能登录、收发消息、打电话。
+- [ ] 小米手机锁屏通话 30 分钟不断；记录延迟和耗电。
+- [ ] 电脑能 SSH 登录 Ubuntu 和 mini，能经 SSH 隧道使用屏幕共享。
+- [ ] Ubuntu 重启后，不登录桌面也能自动恢复连接。
+- [ ] 以上全部通过后，再删除路由器上 TCP 和 UDP 的 IPv6 放行规则，并从外部确认端口已关闭。
+- [ ] 决定还要不要做中转机：给别人用，或不想开 VPN 时才需要。
+
+## 4. 风险
+
+| 风险 | 应对 |
+|---|---|
+| 登录 Tailscale 的账号被盗，别人可能进入内网 | 两步验证；定期检查设备列表 |
+| Ubuntu 故障，外面全部连不上 | 可让 mini 也加入作为备用入口（只能登录 mini，synneu 仍不可用） |
+| 直连不通时走 Tailscale 的中继，速度变慢 | 验证时用 `tailscale status` 看是直连还是中继 |
+| 依赖第三方；在中国大陆可能不稳定 | 实地测试；以后可换自建的 Headscale，但需要公网可达的服务器 |
+
+---
+
 # TODO：Mac mini 数据安全与服务拆分（2026-12-24 讨论，未开始开发，方案未最终选定）
 
 目标：Mac mini 上以后会有需要保护的数据；加密硬盘的同时，重启后仍能远程恢复服务。
@@ -147,12 +202,15 @@
 
 macOS 26 起，开了“远程登录”就能通过 SSH 解锁硬盘（见 `man apple_ssh_and_filevault`）。**还没在这台机器上实测。**
 
-1. `ssh -o PubkeyAuthentication=no macmini`，输入 Mac 密码。解锁前密钥登录不可用；如果提示主机指纹变了，先查清原因，不要输密码。
-2. 解锁后 SSH 会断开片刻，等其余服务启动。
-3. `ssh -L 5901:localhost:5900 macmini` 建立加密隧道，用 VNC 客户端连 `localhost:5901`，登录桌面。
-4. 登录后，用户级服务自动启动。
+SSH 解锁硬盘和登录桌面是两回事，所以 Mac 密码要输两次。
 
-5900 端口不直接开放到公网。在外面时先连到 Ubuntu，再从它跳到 mini，所以 Ubuntu 也要能在停电后自动恢复。
+1. 在外面时先连上 Tailscale，经 Ubuntu 转发到 mini（见上面的 Tailscale TODO）。
+2. `ssh -o PubkeyAuthentication=no macmini`，输入 Mac 密码，**只解锁硬盘**。解锁前密钥登录不可用；如果提示主机指纹变了，先查清原因，不要输密码。
+3. 解锁后 SSH 会断开片刻，等其余服务启动。这时系统级服务可用，但还没有登录桌面。
+4. `ssh -L 5901:localhost:5900 macmini` 建立加密隧道（可用密钥），用 VNC 客户端连 `localhost:5901`，再输一次密码**登录桌面**。
+5. 登录后，用户级服务自动启动。
+
+隧道不能省：Tailscale 只加密到 Ubuntu，从 Ubuntu 到 mini 的局域网这一段不在它的加密范围内，而普通 VNC 客户端不一定加密。5900 端口不直接开放到公网。
 
 ## 3. 服务拆分
 
@@ -185,7 +243,7 @@ macOS 26 起，开了“远程登录”就能通过 SSH 解锁硬盘（见 `man 
 | 步骤 | 内容 | 通过标准 |
 |---|---|---|
 | 0 定目标 | 防机器丢失，还是也要防 AI 误读数据 | 确定是否需要单独的用户和权限设计 |
-| 1 试 FileVault | 人在机器旁边时开启并重启，走一遍第 2 节 | 不碰键盘就能解锁、登录，全部服务恢复 |
+| 1 试 FileVault | 先装好 Tailscale；人在机器旁边时开启并重启，走一遍第 2 节 | 不碰键盘就能解锁、登录，全部服务恢复 |
 | 2 决定是否拆分 | 看重启是否频繁、多登录一次是否麻烦 | 不需要就到此为止 |
 | 3 拆出桌面助手 | 仍全部用用户级方式运行 | 现有功能不变；停掉桌面助手后，聊天仍正常 |
 | 4 改为系统级 | 依次移动 ZeroClaw、文字、语音 | 解锁后不登录桌面也能聊天、通话；登录后屏幕功能自动可用 |

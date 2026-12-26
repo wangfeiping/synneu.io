@@ -52,13 +52,14 @@ async def chat(messages: list[dict], tools: list[dict] | None = None, model: str
         return r.json()["choices"][0]["message"]
 
 
-def ask_image_sync(png: bytes, prompt: str, **params) -> str:
+def ask_image_sync(png: bytes | list[bytes], prompt: str, **params) -> str:
     """让视觉模型看图回答（同步，供工具线程调用）。"""
     if not VISION_MODEL:
         raise RuntimeError("没有配置视觉模型")
-    url = "data:image/png;base64," + base64.b64encode(png).decode()
+    images = [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(p).decode()}}
+              for p in (png if isinstance(png, list) else [png])]
     body = {"model": VISION_MODEL, **params, "messages": [{"role": "user", "content": [
-        {"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": prompt}]}]}
+        *images, {"type": "text", "text": prompt}]}]}
     r = httpx.post(f"{GATEWAY_URL}/chat/completions", json=body, headers=HEADERS, timeout=300)
     if r.status_code != 200:
         raise _error(r.content, r.status_code)
@@ -71,3 +72,12 @@ def describe_image_sync(png: bytes) -> str:
         return ask_image_sync(png, f"简要描述“{DISPLAY_NAME}”的这张屏幕截图：有哪些窗口/应用，主要内容是什么。用中文，不超过 150 字。")
     except Exception as e:
         return f"（视觉模型调用失败：{e}）"
+
+
+def transcribe_sync(wav: bytes, language: str = "auto") -> str:
+    """听写一段录音（同步，供工具线程调用）。"""
+    r = httpx.post(f"{GATEWAY_URL}/audio/transcriptions", data={"model": "stt", "language": language},
+                   files={"file": ("a.wav", wav, "audio/wav")}, headers=HEADERS, timeout=60)
+    if r.status_code != 200:
+        raise _error(r.content, r.status_code)
+    return (r.json().get("text") or "").strip()

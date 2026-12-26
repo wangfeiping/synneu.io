@@ -1,4 +1,5 @@
-from agents.zeroclaw_bridge import denied_keys, needs_nudge, permission_action, rejected, tool_action
+from agents import zeroclaw_bridge as zc_bridge
+from agents.zeroclaw_bridge import StreamCleaner, clean_reply, denied_keys, needs_nudge, permission_action, rejected, tool_action
 from agents.zeroclaw import Permission, ToolCall
 
 
@@ -37,6 +38,26 @@ def test_mouse_actions():
     assert ask("desktop__mouse_click", "button: left, double: true, target: 设置, 第二个按钮") == "用鼠标双击“设置, 第二个按钮”"
     assert ask("desktop__mouse_click", "button: right, target: 桌面") == "用鼠标右键单击“桌面”"
     assert ask("desktop__mouse_drag", "end: 废纸篓, start: 文件 a") == "用鼠标把“文件 a”拖到“废纸篓”"
+    assert ask("desktop__type_text", "target: A1 单元格, text: 甲, 乙") == "在“A1 单元格”输入：\n甲, 乙"
     assert tool_action(ToolCall("1", "desktop__mouse_move", raw_input={"target": "保存"})) == "把鼠标移到“保存”"
     p = Permission("Approve desktop__mouse_click?", "target: x", "desktop__mouse_click")
     assert rejected(ToolCall("1", "desktop__mouse_click"), denied_keys(p))
+
+
+def test_collapsed_placeholder():
+    mark = "[Tool exchange: 1 tool call(s) — results collapsed]"
+    assert needs_nudge(mark, False) and not needs_nudge(mark, True)
+    assert clean_reply(mark) == "" and clean_reply(f"明白了。{mark}屏幕上") == "明白了。\n屏幕上"
+    for text, want in ((f"明白了。{mark}屏幕上[1]和[Too", "明白了。屏幕上[1]和[Too"), (mark, ""), (mark[:30], "")):
+        c = StreamCleaner()
+        assert "".join(map(c.feed, text)) + c.flush() == want       # 逐字到达
+        c = StreamCleaner()
+        assert c.feed(text) + c.flush() == want
+
+
+def test_unchecked():
+    """用命令操作了界面却没再看画面，要补看；查询类命令不用。"""
+    t = lambda *names: [ToolCall(str(i), n) for i, n in enumerate(names)]
+    un = zc_bridge.unchecked
+    assert un(t("osascript -e 'quit app \"Calculator\"'")) and un(t("desktop__screenshot", "open -a Safari")) and un(t("browser_open"))
+    assert not un(t("open -a Safari", "desktop__screenshot")) and not un(t("df -h", "cat open.txt")) and not un([]) and not un(t("desktop__mouse_click"))

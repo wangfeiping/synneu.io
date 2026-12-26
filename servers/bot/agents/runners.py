@@ -107,10 +107,14 @@ class ZeroClawRunner:
         said: list[str] = []
         used = False
         denied: set[str] = set()
+        done: list[ToolCall] = []
+
+        cleaner = zc_bridge.StreamCleaner()
 
         async def on_text(t: str) -> None:
             said.append(t)
-            await s.emit("text.delta", text=t)
+            if t := cleaner.feed(t):
+                await s.emit("text.delta", text=t)
 
         async def on_start(tc: ToolCall) -> None:
             nonlocal used
@@ -120,6 +124,7 @@ class ZeroClawRunner:
 
         async def on_end(tc: ToolCall) -> None:
             if tc.kind != "think" and not zc_bridge.rejected(tc, denied):
+                done.append(tc)
                 await s.emit("tool.finished", id=tc.id, action=zc_bridge.tool_action(tc), status=tc.status, output=_short(tc.output))
 
         async def on_permission(p: Permission) -> bool | None:
@@ -142,6 +147,10 @@ class ZeroClawRunner:
             return "end_turn"
         if r.get("stopReason") != "cancelled" and not s.cancelled and zc_bridge.needs_nudge("".join(said), used):
             s.state["zc"], r = await self.zc.prompt(s.state["zc"], zc_bridge.NUDGE, h)
+        if r.get("stopReason") != "cancelled" and not s.cancelled and zc_bridge.unchecked(done):
+            s.state["zc"], r = await self.zc.prompt(s.state["zc"], zc_bridge.CHECK_SCREEN, h)
+        if rest := cleaner.flush():
+            await s.emit("text.delta", text=rest)
         return r.get("stopReason") or "end_turn"
 
     async def cancel(self, s) -> None:

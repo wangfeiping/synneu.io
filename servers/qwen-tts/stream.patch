@@ -1,0 +1,117 @@
+diff --git a/tools/mtmd/models/models.h b/tools/mtmd/models/models.h
+index 3f41c8a..f2c9fd4 100644
+--- a/tools/mtmd/models/models.h
++++ b/tools/mtmd/models/models.h
+@@ -491,8 +491,8 @@ struct mtmd_graph_qwen3tts_spkenc : mtmd_graph {
+ };
+ 
+ struct mtmd_graph_qwen3tts_gen : mtmd_graph {
+-    mtmd_graph_qwen3tts_gen(mtmd_subcontext * ctx, const mtmd_image_f32 & img, mtmd_subctx_gen_process gen_process, int top_k, float top_p)
+-        : mtmd_graph(ctx, img), gen_process(gen_process), top_k(top_k), top_p(top_p) {}
++    mtmd_graph_qwen3tts_gen(mtmd_subcontext * ctx, const mtmd_image_f32 & img, mtmd_subctx_gen_process gen_process, int top_k, float top_p, int n_wav_frames = 0)
++        : mtmd_graph(ctx, img), gen_process(gen_process), top_k(top_k), top_p(top_p), n_wav_frames(n_wav_frames) {}
+     ggml_cgraph * build() override;
+ 
+     // MTMD_SUBCTX_GEN_PROCESS_TOKENIZE: reference clip -> codes and their talker input rows
+@@ -514,6 +514,7 @@ struct mtmd_graph_qwen3tts_gen : mtmd_graph {
+     // sampling params, fixed at graph-build time (GEN_CODE only)
+     int   top_k;
+     float top_p;
++    int   n_wav_frames; // frames of this GEN_WAV batch, <= 0 = one full window
+ 
+     //
+     // code_gen: backbone hidden state + sampled code0 -> 16 RVQ codes
+diff --git a/tools/mtmd/models/qwen3tts-gen.cpp b/tools/mtmd/models/qwen3tts-gen.cpp
+index 8cee944..b1c0140 100644
+--- a/tools/mtmd/models/qwen3tts-gen.cpp
++++ b/tools/mtmd/models/qwen3tts-gen.cpp
+@@ -819,7 +819,7 @@ ggml_cgraph * mtmd_graph_qwen3tts_gen::build() {
+     cb(out_embd, "gen_audio_out", -1);
+ 
+     // ---- MTMD_SUBCTX_GEN_PROCESS_GEN_WAV: 16 RVQ codes -> raw PCM ----
+-    const int n_frames = hparams.wav_tfm_swa; // frames per batch, == the attention window
++    const int n_frames = n_wav_frames > 0 ? n_wav_frames : hparams.wav_tfm_swa; // no padding, so the state stays right
+ 
+     ggml_tensor * inp_codes = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, n_frames, n_codes);
+     ggml_set_name(inp_codes, "inp_codes");
+diff --git a/tools/mtmd/mtmd-graph.cpp b/tools/mtmd/mtmd-graph.cpp
+index e85af9a..83abedc 100644
+--- a/tools/mtmd/mtmd-graph.cpp
++++ b/tools/mtmd/mtmd-graph.cpp
+@@ -1158,7 +1158,9 @@ std::unique_ptr<mtmd_graph> mtmd_get_graph_builder(mtmd_subcontext * ctx, const
+                 const auto  gen_process = params ? params->gen_process : MTMD_SUBCTX_GEN_PROCESS_GEN_CODE;
+                 const int   top_k = params ? params->top_k : 50;
+                 const float top_p = params ? params->top_p : 1.0f;
+-                builder = std::make_unique<mtmd_graph_qwen3tts_gen>(ctx, img, gen_process, top_k, top_p);
++                builder = std::make_unique<mtmd_graph_qwen3tts_gen>(ctx, img, gen_process, top_k, top_p,
++                    params && params->codes && gen_process == MTMD_SUBCTX_GEN_PROCESS_GEN_WAV
++                        ? (int) (params->codes->size() / (ctx->model.gen_code_head_w->ne[2] + 1)) : 0);
+             } break;
+         case PROJECTOR_TYPE_SOPRANO:
+             {
+diff --git a/tools/mtmd/mtmd-helper-gen.cpp b/tools/mtmd/mtmd-helper-gen.cpp
+index 9326bf2..a6976b9 100644
+--- a/tools/mtmd/mtmd-helper-gen.cpp
++++ b/tools/mtmd/mtmd-helper-gen.cpp
+@@ -338,6 +338,8 @@ public:
+         top_p = inp->top_p > 0 ? inp->top_p : def.top_p;
+         out_type = inp->out_type;
+         stream = inp->stream;
++        n_flushed = 0;
++        next_window_frames = stream ? 6 : window_frames;
+         if (!init_gen_state(inp->seed)) {
+             return 1;
+         }
+@@ -346,7 +348,7 @@ public:
+             if (mtmd_gen_state_set_ref(mctx, gen_state.get()) != 0) {
+                 return 1;
+             }
+-            next_window_frames = window_frames - std::min(n_ref_frames, window_frames - 1);
++            next_window_frames = std::min(next_window_frames, window_frames - std::min(n_ref_frames, window_frames - 1));
+         }
+ 
+         // the prompt above holds the whole text stream up to tts_eos, so every generated
+@@ -547,7 +549,9 @@ private:
+         }
+         audio_pcm.insert(audio_pcm.end(), out.audio, out.audio + out.n_samples);
+         codes_buf.clear();
+-        next_window_frames = window_frames;
++        // streaming: start with short windows for a fast first packet, then grow (the decoder state bridges the windows)
++        n_flushed++;
++        next_window_frames = stream ? std::min(window_frames, (size_t) (6 + 2 * std::min(n_flushed, 3))) : window_frames;
+         return true;
+     }
+ 
+@@ -581,6 +585,7 @@ private:
+     float    top_p = 1.0f;
+     std::vector<int32_t> codes_buf;
+     size_t next_window_frames = window_frames; // the first window leaves room for the reference codes
++    int n_flushed = 0;
+     std::vector<float>   audio_pcm;
+     std::vector<float> overlay;
+     std::vector<float> h_state_buf;
+diff --git a/tools/mtmd/mtmd-subcontext.cpp b/tools/mtmd/mtmd-subcontext.cpp
+index bd63da1..101a10a 100644
+--- a/tools/mtmd/mtmd-subcontext.cpp
++++ b/tools/mtmd/mtmd-subcontext.cpp
+@@ -2713,9 +2713,9 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
+ 
+                     // frame-major input to group-major, rear-padded with code 0 up to one window
+                     const int64_t n_codes  = model.gen_code_head_w->ne[2] + 1;
+-                    const int64_t n_frames_w = hparams.wav_tfm_swa;
++                    const int64_t n_frames_w = (int64_t) params->codes->size() / n_codes; // exact batch, no padding
+                     const int64_t n_frames   = (int64_t) params->codes->size() / n_codes;
+-                    GGML_ASSERT(n_frames > 0 && n_frames <= n_frames_w);
++                    GGML_ASSERT(n_frames > 0 && n_frames <= hparams.wav_tfm_swa);
+ 
+                     // codes are used as ggml_get_rows indices, so check them against the codebook vocab
+                     const int64_t vocab_first = model.c2w.quant_first_cb_w->ne[1];
+@@ -3629,7 +3629,7 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
+         ggml_backend_tensor_get(audio, out_audio.data(), 0, ggml_nbytes(audio));
+ 
+         // drop the tail audio that comes from the code-0 rear padding, drama3, fish_s2, yue2 and minimax_music3 have no padding
+-        if (model.proj_type != PROJECTOR_TYPE_DRAMA3_GEN && model.proj_type != PROJECTOR_TYPE_FISH_S2_GEN && model.proj_type != PROJECTOR_TYPE_YUE2_GEN &&
++        if (model.proj_type != PROJECTOR_TYPE_QWEN3TTS_GEN && model.proj_type != PROJECTOR_TYPE_DRAMA3_GEN && model.proj_type != PROJECTOR_TYPE_FISH_S2_GEN && model.proj_type != PROJECTOR_TYPE_YUE2_GEN &&
+                 model.proj_type != PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN && model.proj_type != PROJECTOR_TYPE_REVERB_GEN) {
+             const int64_t n_codes    = params->codes ? model.gen_code_head_w->ne[2] + 1 : 0;
+             const int64_t n_frames_w = hparams.wav_tfm_swa;

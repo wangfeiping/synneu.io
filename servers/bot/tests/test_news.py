@@ -1,0 +1,243 @@
+"""新闻素材：解析搜索结果、只开公开网址、等广告和加载、录像范围。不上网，不操作屏幕。"""
+import json
+from datetime import datetime, timezone
+
+import pytest
+from PIL import Image
+
+from tools import news
+
+
+def video(id_, title, owner, length, when="3 hours ago"):
+    return {"videoRenderer": {"videoId": id_, "title": {"runs": [{"text": title}]}, "ownerText": {"runs": [{"text": owner}]},
+                              "publishedTimeText": {"simpleText": when}, "lengthText": {"simpleText": length}}}
+
+
+def test_videos():
+    data = {"a": [video("1", "小台", "Some Channel", "3:00"), video("2", "直播", "CNBC", "9:00", "Streamed 1h ago"), video("3", "太长", "BBC News", "1:00:00"),
+                  video("4", "Markets", "CNBC Television", "3:59"), video("4", "Markets", "CNBC Television", "3:59")]}
+    out = news.videos(f"<script>var ytInitialData = {json.dumps(data)};</script>")
+    assert [(v["title"], v["seconds"]) for v in out] == [("Markets", 239), ("小台", 180)] and out[0]["url"].endswith("v=4")
+    assert news.videos("<html>") == []
+
+
+def test_articles():
+    item = "<item><title>{0} - {1}</title><link>https://x.com/{0}</link><pubDate>{2}</pubDate><source url='u'>{1}</source></item>"
+    feed = item.format("A &amp;amp; B", "Blog", "Fri, 25 Dec 2026 08:00:00 GMT") + item.format("旧", "BBC", "Mon, 21 Dec 2026 08:00:00 GMT") + item.format("C", "Reuters", "Fri, 25 Dec 2026 01:00:00 GMT")
+    out = news.articles(feed, datetime(2026, 12, 25, 9, tzinfo=timezone.utc))
+    assert [(a["title"], a["source"]) for a in out] == [("C", "Reuters"), ("A &amp; B", "Blog")]
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:42618/mcp", "http://192.168.1.2", "file:///etc/passwd", "http://localhost", "http://mini.local", "https://u:p@x.com", "http://[::1]/"])
+def test_private_urls(url):
+    with pytest.raises(news.Bad):
+        news.check_url(url)
+
+
+def test_urls():
+    assert news.check_url("www.tiktok.com/@cnbc") == "https://www.tiktok.com/@cnbc"
+
+
+def test_find(monkeypatch):
+    with pytest.raises(news.Bad):
+        news.find("news", "xx")
+    monkeypatch.setattr(news, "_get", lambda *a: (_ for _ in ()).throw(OSError()))
+    with pytest.raises(news.Bad, match="YouTube 没有查到"):
+        news.find("business")
+
+
+def test_look(monkeypatch):
+    say = lambda t: monkeypatch.setattr(news.gateway, "ask_image_sync", lambda *a, **k: t)
+    img = Image.new("RGB", (100, 100))
+    say('{"video": true, "box": [16, 79, 662, 832], "ad": false, "blocked": ""}')
+    assert news.look(img)["video"] and news.look(img)["box"] == (.016, .079, .662, .832)
+    for t in ("看不清", '{"video": true, "box": []}', '{"video": true, "box": [500, 500, 510, 510]}'):
+        say(t)
+        assert not news.look(img)["video"]
+
+
+def test_playing():
+    a = Image.new("RGB", (1000, 600))
+    b, c = a.copy(), a.copy()
+    b.paste("white", (480, 280, 520, 320))        # 正在加载的圆圈，下面还有一行提示
+    b.paste("white", (350, 345, 650, 370))
+    c.paste("white", (200, 520, 700, 560))        # 只有字幕在变也算在播放
+    assert not news._playing(a, a) and not news._playing(a, b) and news._playing(a, c)
+
+
+def test_region():
+    x, y, w, h = news._region((155, 200, 1280, 620), (.016, .079, .662, .832))
+    assert not any(v % 2 for v in (x, y, w, h)) and 155 < x and x + w < 155 + 1280 * .662 and y + h < 200 + 620 * .832
+
+
+@pytest.fixture
+def page(monkeypatch, tmp_path):
+    from tools import display, finalcut, macos
+    acts, state = [], {"looks": [], "n": 0}
+    def shot():
+        state["n"] += 1
+        img = Image.new("RGB", (1600, 900))
+        img.paste("white", (300 + state["n"] % 2 * 200, 400, 400 + state["n"] % 2 * 200, 500))
+        return img
+    def run(cmd, t):
+        acts.append(cmd)
+        if cmd[0] == "screencapture":
+            open(cmd[-1], "w").close()
+        return 0, ""
+    clock = iter(range(0, 100000, 2))
+    monkeypatch.setattr(news.time, "sleep", lambda s: None)
+    monkeypatch.setattr(news.time, "time", lambda: next(clock))
+    monkeypatch.setattr(news, "FOLDER", tmp_path)
+    monkeypatch.setattr(news, "run", run)
+    monkeypatch.setattr(news, "look", lambda img: state["looks"].pop(0) if len(state["looks"]) > 1 else state["looks"][0])
+    monkeypatch.setattr(news.pointer, "shot", shot)
+    monkeypatch.setattr(news.pointer, "locate", lambda *a: None)
+    monkeypatch.setattr(news.pointer, "backend", type("B", (), {"move": lambda s, *a: None, "click": lambda s, *a: acts.append(["click"])})())
+    monkeypatch.setattr(macos, "_ensure_display", lambda: "")
+    monkeypatch.setattr(macos, "_windows", lambda: [({"safari"}, "/x/Safari.app", (155, 100, 1295, 710))])
+    monkeypatch.setattr(display, "current", lambda: ([], {"bounds": (0, 0, 1600, 900)}))
+    monkeypatch.setattr(finalcut, "probe", lambda p: finalcut.Media(p, "video", 8, 988, 556, 30, True))
+    state["ok"] = [(True, True)]
+    monkeypatch.setattr(news, "recorded", lambda p: state["ok"].pop(0) if len(state["ok"]) > 1 else state["ok"][0])
+    monkeypatch.setattr(news, "words", lambda p: "Stocks rose")
+    state["acts"], state["dir"] = acts, tmp_path
+    return state
+
+
+V = {"video": True, "box": (0, 0, .7, .9), "ad": False, "blocked": ""}
+
+
+def test_capture_waits_for_the_ad(page):
+    page["looks"] = [V | {"ad": True}, V, V]
+    assert "已录好视频：简报素材/" in news.capture("https://youtu.be/1", "cnbc open!", 99, 20)
+    rec = next(c for c in page["acts"] if c[0] == "screencapture")
+    assert "Stocks rose" in news.capture("https://youtu.be/1", "y")
+    assert rec[rec.index("-V") + 1] == "20" and page["acts"][0][-1] == "https://youtu.be/1" and "-A" in rec and page["acts"][-1] == ["click"]
+
+
+def test_capture_drops_a_clip_with_an_ad(page):
+    page["looks"] = [V, V | {"ad": True}]
+    with pytest.raises(news.Bad, match="插进了广告"):
+        news.capture("https://youtu.be/1", "x")
+    assert not list(page["dir"].iterdir())
+
+
+def test_capture_screenshot_blocked_and_current_page(page):
+    page["looks"] = [V | {"video": False, "box": None}]
+    assert "已截图" in news.capture("当前页面", "x") and page["acts"][0] == ["open", "-a", "Safari"]
+    page["looks"] = [V | {"video": False, "box": None, "blocked": "Cookie 弹窗"}]
+    with pytest.raises(news.Bad, match="Cookie"):
+        news.capture("https://cnbc.com/a", "x")
+
+
+def test_capture_gives_up_on_endless_ads(page):
+    page["looks"] = [V | {"ad": True}]
+    with pytest.raises(news.Bad, match="广告一直没有结束"):
+        news.capture("https://youtu.be/1", "x")
+
+
+def test_capture_again_when_the_recording_is_frozen(page):
+    page["looks"], page["ok"] = [V], [(False, False), (True, True)]
+    assert "有声音" in news.capture("https://youtu.be/1", "x")
+    assert [c[0] for c in page["acts"]] == ["open", "screencapture", "click", "click", "screencapture", "click"]      # 暂停、继续、重录、暂停
+
+
+def test_no_click_while_loading(page, monkeypatch):
+    """加载时点画面会变成暂停。"""
+    page["looks"] = [V]
+    n = iter(range(10 ** 6))
+    def spinner():
+        img = Image.new("RGB", (1600, 900))
+        if next(n) % 2:
+            img.paste("white", (580, 440, 620, 480))
+        return img
+    monkeypatch.setattr(news.pointer, "shot", spinner)
+    with pytest.raises(news.Bad, match="一直没有开始播放"):
+        news.capture("https://youtu.be/1", "x")
+    assert ["click"] not in page["acts"]
+
+
+def test_capture_skips_the_intro_and_can_leave_out_sound(page, monkeypatch):
+    slept = []
+    monkeypatch.setattr(news.time, "sleep", slept.append)
+    page["looks"] = [V, V | {"ad": True}, V]                  # 等片头时插进广告：继续等
+    news.capture("https://youtu.be/1", "x", 8, 12, sound=False)
+    rec = next(c for c in page["acts"] if c[0] == "screencapture")
+    assert 12 in slept and "-A" not in rec
+
+
+def test_stuck_page_is_closed(monkeypatch):
+    from tools import macos
+    closed = []
+    def stuck(*a):
+        raise news.Stuck("没有开始播放")
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    monkeypatch.setattr(news, "capture", stuck)
+    monkeypatch.setattr(macos.pointer, "menu", lambda items, done: closed.append(items))
+    assert "没有开始播放" in macos.capture_news("https://youtu.be/1", "x").text and closed == [["文件", "关闭标签页"]]
+
+
+def test_words(monkeypatch, tmp_path):
+    import av
+    mov = tmp_path / "a.mp4"
+    with av.open(str(mov), "w") as f:
+        v = f.add_stream("mpeg4", rate=10)
+        v.width, v.height, v.pix_fmt = 320, 180, "yuv420p"
+        for _ in range(45):
+            f.mux(v.encode(av.VideoFrame.from_image(Image.new("RGB", (320, 180)))))
+        f.mux(v.encode())
+    asked = []
+    monkeypatch.setattr(news.gateway, "ask_image_sync", lambda pngs, q, **k: asked.append((len(pngs), q)) or '{"words": "The  Dow up"}')
+    assert news._heard(mov) == ""                                # 没有录声音
+    assert news.words(mov) == "The Dow up" and asked[0][0] == 3 and "没有听出来" in asked[0][1]
+    monkeypatch.setattr(news, "_heard", lambda p: "THE DOEW UP")
+    monkeypatch.setattr(news.gateway, "ask_image_sync", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
+    assert news.words(mov) == "THE DOEW UP"                      # 视觉模型不能用时退回听写
+
+
+def tiktok_page(name, *ats):
+    data = {"a": {"videoList": [{"id": str(int(t) << 32), "desc": f"{name}\n {i}", "authorUniqueId": name} for i, t in enumerate(ats)]}}
+    return f'<script id="__FRONTITY_CONNECT_STATE__" type="application/json">{json.dumps(data)}</script>'
+
+
+def test_tiktok_sources(monkeypatch):
+    now, asked = news.time.time(), []
+    def get(url, lang):
+        asked.append(url.rsplit("@", 1)[1])
+        if asked[-1] == "cnn":
+            raise OSError
+        return tiktok_page(asked[-1], now - 90, now - 60, now - 99999999)
+    monkeypatch.setattr(news, "_get", get)
+    out = news.find("world news", "en", "TikTok")
+    assert asked == news.TIKTOK and "@cnn 没有查到" in out and out.index("@reuters") < out.rindex("@bbcnews")      # 轮流取
+    assert "视频 1. bbcnews 1" in out and "/@bbcnews/video/" in out
+    asked.clear()
+    news.find("business news", "en", "tiktok")
+    assert asked == news.TIKTOK_MONEY
+    asked.clear()
+    news.find("news", "ja", "@nhk")
+    assert asked == ["nhk"]
+    with pytest.raises(news.Bad, match="账号"):
+        news.find("news", "ja", "tiktok")
+
+
+def test_tiktok_ratio(monkeypatch):
+    data = {"videoList": [{"id": "7", "width": "720", "height": "960"}]}
+    monkeypatch.setattr(news, "_get", lambda *a: f'<script id="__FRONTITY_CONNECT_STATE__">{json.dumps(data)}</script>')
+    assert news._ratio("https://www.tiktok.com/@abcnews/video/7") == .75 and news._ratio("https://www.tiktok.com/@abcnews/video/8") == 9 / 16
+    monkeypatch.setattr(news, "_get", lambda *a: "")
+    assert news._ratio("https://www.tiktok.com/@abcnews/video/7") == 9 / 16
+
+
+def test_tiktok_is_unmuted_and_cropped(page, monkeypatch):
+    monkeypatch.setattr(news, "_ratio", lambda u: 9 / 16)
+    page["looks"] = [V | {"box": (.18, .02, .75, .98)}]
+    monkeypatch.setattr(news.verify, "spot", lambda *a: (True, ""))
+    news.capture("https://www.tiktok.com/@bbcnews/video/1", "x")
+    acts = [a[0] for a in page["acts"]]
+    assert acts == ["open", "click", "screencapture", "click"]                  # 取消静音、录、暂停
+    x, y, w, h = map(int, page["acts"][2][page["acts"][2].index("-R") + 1].split(","))
+    assert h > w > 200 and w < h
+    page["acts"].clear()
+    news.capture("https://www.tiktok.com/@bbcnews/video/1", "x", sound=False)
+    assert [a[0] for a in page["acts"]] == ["open", "screencapture", "click"]

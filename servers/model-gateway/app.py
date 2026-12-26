@@ -34,6 +34,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 import agents
 import claude
+import tts
 from common import MAX_BODY, ApiError, authenticate, read_body, read_json
 from config import Client, Config, Model
 from limits import Gate, Usage
@@ -367,7 +368,7 @@ async def speech(req: Request):
     m = pick_model(client, body.get("model") or "tts", "tts")
     call = Call(client, m, "speech")
     async with running(call):
-        r = await upstream(call, "/audio/speech", json={**body, "model": m.model})
+        r = await upstream(call, "/audio/speech", json=tts.speech_body(m, body))
     return CallStream(call, r.aiter_raw(), r.headers.get("content-type", "application/octet-stream"))
 
 

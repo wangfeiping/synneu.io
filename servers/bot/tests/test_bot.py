@@ -77,14 +77,17 @@ def test_linux_tools():
 def test_desktop_tools(tmp_path):
     """用假的桌面服务：哪些要确认、确认时显示元素名称、失败要说清楚。"""
     code = r"""
-import json, socket, threading, tools, tools.desktop as d
+import base64, io, json, socket, threading, tools, tools.desktop as d
+from PIL import Image
+out = io.BytesIO(); Image.new("RGB", (100, 80)).save(out, "PNG"); shot = base64.b64encode(out.getvalue()).decode()
 page = {"url": "u", "title": "t", "text": "x", "elements": [{"ref": 7, "kind": "按钮", "label": "付款"}]}
 seen = []
 srv = socket.socket(socket.AF_UNIX); srv.bind(d.SOCKET); srv.listen()
 def serve():
     while True:
-        c, _ = srv.accept(); q = json.loads(c.makefile().readline()); seen.append(q["op"])
-        c.sendall(json.dumps({"ok": page} if q["op"] in ("browse", "read") else {"error": "没有这个窗口"}).encode()); c.close()
+        c, _ = srv.accept(); q = json.loads(c.makefile().readline())
+        if q["op"] != "shot": seen.append(q["op"])
+        c.sendall(json.dumps({"ok": shot} if q["op"] == "shot" else {"ok": page} if q["op"] in ("browse", "read") else {"error": "没有这个窗口"}).encode()); c.close()
 threading.Thread(target=serve, daemon=True).start()
 ask = tools.needs_confirmation
 assert not any(ask(n, {}) for n in ("browser_open", "browser_read", "desktop_status", "open_app", "app_read", "screenshot"))
@@ -93,6 +96,12 @@ assert all(tools.text_only(n, {}) for n in ("screen_type", "screen_key"))
 assert "[7] 按钮 付款" in tools.execute("browser_open", {"url": "u"}, who="@me:x", via="文字").text
 pay = {"name": "付款"}
 assert "按钮“付款”" in tools.describe_action("browser_click", pay)
+# 优先用鼠标：没用鼠标试过的，按名称点击不执行，也不问用户
+assert not ask("browser_click", pay) and "先用鼠标" in tools.execute("browser_click", pay, who="@me:x", via="文字", approved=True).text
+assert "先用鼠标" in tools.execute("app_click", pay, who="@me:x", via="文字", approved=True).text and seen == ["browse"]
+import time
+from tools import pointer
+pointer._tried.extend([("付款按钮", time.monotonic()), ("7", time.monotonic())])
 assert all(ask(n, {**pay, "text": "x"}) for n in ("browser_click", "browser_type"))
 assert "没有得到" not in (t := tools.execute("browser_click", pay, who="@me:x", via="文字").text) and "需要用户确认" in t
 # 名称对不上（模型猜的编号）：不问用户，也绝不点击，只返回当前元素

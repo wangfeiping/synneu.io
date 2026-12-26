@@ -57,7 +57,7 @@
 | livekit | 50002 信令 / 50003 ICE-TCP / UDP 50000–50100 | WebRTC SFU，host 网络 |
 | rtc-auth | 50001 | Matrix access token → LiveKit 令牌（作用同 lk-jwt-service）；用户目录（App 的联系人） |
 | directory-role | — | 建立用户目录用的只读数据库账号，执行一次就退出 |
-| speech | 127.0.0.1:8091 | OpenAI 兼容 `/v1/audio/transcriptions`、`/v1/audio/speech`（sherpa-onnx CPU） |
+| speech | 127.0.0.1:8091 | OpenAI 兼容 `/v1/audio/transcriptions`、`/v1/audio/speech`（sherpa-onnx CPU）。词典里没有的英文词由 `speech/words.py` 换成念得出来的写法，品牌名的音标加在 `speech/brands.txt`；不支持日语合成 |
 | voice-agent | — | `bot/` 的 `voice` 配置，LiveKit Agents：Silero VAD → SenseVoice → qwen3.5 → Kokoro，支持打断 |
 | qwen-bot | — | Matrix 文字 AI，流式输出（编辑消息） |
 | claude-bot | — | profile `claude` |
@@ -118,12 +118,13 @@ python scripts/e2e_test.py --user <用户名> --password <密码> --gateway-toke
 | TCP 50010 / 50011 / 50012 | 上面 50000 / 50001 / 50002 的 HTTPS / WSS 入口，App 用这三个（见下面“HTTPS”） |
 | UDP 50000–50100 | LiveKit 媒体 |
 
-只在本机 127.0.0.1 监听、不对外的：speech 8091、omni 9060、Ollama 11434、语音端健康检查 50007（@voice）和 50008（@ubuntu；Mac mini 上是 @mac）。容器内部端口（synapse 8008、rtc-auth 8090）不占用宿主机端口。
+只在本机 127.0.0.1 监听、不对外的：speech 8091、qwen-tts 8093、omni 9060、Ollama 11434、语音端健康检查 50007（@voice）和 50008（@ubuntu；Mac mini 上是 @mac）。容器内部端口（synapse 8008、rtc-auth 8090）不占用宿主机端口。
 
 - 路由器（SoftBank）的 IPv6 过滤：方向 WAN→LAN、动作许可、目的地址填本机 IPv6，TCP 和 UDP 各一条 50000–50100。
 - App 默认服务器在打包时决定：`.env` 的 `SYNNEU_SERVER_HOST`（IPv4 / IPv6 / 域名；同名的 shell 环境变量优先），
   留空时用 `PUBLIC_HOST`。`./scripts/build-apk.sh` 会给 IPv6 加方括号，生成 `https://[IPv6]:50010` 和 `:50011`。
 - **保持连接**：登录后 App 运行一个前台服务（通知栏“正在保持连接”），锁屏后继续同步；换网络时立即重连。会多用一些电，可在右上角菜单关掉“锁屏后保持连接”。
+- **录屏录通话声音**：Android 默认不让录屏录到通话声音。需要时在 `.env` 设 `TEST_FEATURES=true` 并重新打包，再到 App 右上角菜单打开“允许录屏录到通话声音”（默认关；配置为 `false` 或没配置时不显示这个开关；本次启动后打过电话的，要完全退出 App 再打开才生效）。生效时通话页会显示“录屏可录到对方声音”。只能录到对方的声音；打开期间听筒和蓝牙耳机的通话通道不起作用，外放时回声可能变大，不录屏时请关掉。
 - **局域网备用地址**：手机锁屏久了可能丢失 Wi-Fi 的 IPv6（系统漏收路由器通告，`errno 101`）。默认地址连不上时，App 自动改用 `PUBLIC_HOST`，能连上后再切回。
   换用前先让 rtc-auth 用 `.env` 的 `SERVER_IDENTITY_KEY` 证明身份（`/v1/identity`），避免在别处的 Wi-Fi 上把登录凭据发给别人的设备。换这个密钥后要重新打包。
 - **通话不断线**：在家打电话优先走局域网 IPv4，不受手机丢失 IPv6 影响。通话中换网络（如出门从 Wi-Fi 切到流量）时，App 改用能连上的地址重连，3 分钟内恢复都能接着聊。
@@ -199,6 +200,22 @@ python scripts/e2e_duplex_test.py --user test --password <密码> --gateway-toke
 | `VOICE_LLM_MODEL` / `QWEN_MODEL` | .env | qwen3.5:9b | 语音助手 / 文字聊天的模型，见下面“更换聊天模型”|
 | `TTS_SPEAKER_ID` | .env | 50 | Kokoro 说话人：3–57 中文女声，58–102 中文男声（`curl localhost:8091/voices`） |
 
+### 更换合成语音的模型
+
+默认用 Kokoro（CPU，中英，不能念日语）。也可以换成 Qwen3-TTS 1.7B（Apache 2.0，中英日韩等 10 种语言，跑在显卡上）：
+
+```bash
+./scripts/download-qwen-tts.sh    # 约 2.3 GB，存到 data/models/qwen3-tts
+# .env 里改成 TTS_MODEL=qwen-tts
+docker compose --profile qwen-tts up -d --build qwen-tts model-gateway
+```
+
+换回 Kokoro：`.env` 改成 `TTS_MODEL=kokoro`，运行 `docker compose up -d model-gateway`，再 `docker compose stop qwen-tts` 释放显存。bot 都不用动。
+
+- 开口约 0.3 秒；和聊天模型同时用显卡时约 0.4 秒，聊天的生成速度会慢约 20%。
+- 音色模仿 `model-gateway/voices/default.wav`（几秒清楚的人声），换音色就换这个文件并重建网关。只能用本人同意的声音。
+- 低延迟靠 `qwen-tts/stream.patch`，升级 llama.cpp 时要重新确认，见 `qwen-tts/Dockerfile`。
+
 ### 更换聊天模型
 
 默认用 Ollama 的 `qwen3.5:9b`。也可以换成 APUS Reflex4（35B MoE，Apache 2.0，能看图），由 Docker 里的 llama.cpp 运行：
@@ -263,6 +280,7 @@ servers/
 │   ├── e2e_rooms.py        # 联调脚本共用：测试结束时删除测试建的房间
 │   └── agent.py            # 命令行使用各主机上的 agent
 ├── rtc-auth/               # Matrix → LiveKit 令牌；用户目录（ai-users.json：AI 的名称和说明）
+├── qwen-tts/               # 可选的合成语音 Qwen3-TTS（llama.cpp + 补丁）
 ├── speech/                 # 本地 STT/TTS（OpenAI 兼容）
 ├── duplex-ai/              # 真全双工：omni（模型服务 Dockerfile + 补丁）、agent（LiveKit 桥接）
 ├── bot/                    # AI 成员：qwen / claude / voice（容器）、ubuntu（本机 systemd）、mac（Mac mini 原生运行）

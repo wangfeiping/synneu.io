@@ -52,7 +52,7 @@ sudo ./bot/deploy/install-ubuntu.sh        # 安装，结束时自动检查权�
 - 它是 @ubuntu 自己的一块 1280×800 屏幕（Xvfb），**不是你登录的桌面**：看不到你的窗口、文件和浏览器登录状态，也不影响你使用电脑。要看就让它截图，或者在通话中点“看屏幕”、说“给我看屏幕”看实时画面（只能看，不能在画面上点）。
 - 浏览器有自己的资料目录（`/var/lib/synneu-bot-desktop/chrome`），Cookie 会保留。不要让它登录重要账号：能指挥 @ubuntu 的人就能用那个登录状态。
 - 网页访问不了本机和局域网（systemd 的 `IPAddressDeny`），防止恶意网页碰到没有鉴权的端口。要让它操作局域网页面，在 `synneu-bot-desktop.service` 里加 `IPAddressAllow=`。
-- 应用优先按无障碍接口操作（`desktop/a11y.py`），不靠看图猜位置；不提供这个接口的应用用鼠标（看截图找位置，点击前请你确认）或按键。snap 应用（如 Firefox）在系统用户下不能运行。
+- 网页和应用里点击优先用鼠标（看截图找位置，点击前请你确认）；鼠标点不到时，才按名称点（`browser_click`，或经无障碍接口的 `app_click`，见 `desktop/a11y.py`）。snap 应用（如 Firefox）在系统用户下不能运行。
 - 截图描述用聊天模型本身。不要改成 `vision`（32B）：和常驻的语音模型一起放不下，会耗尽内存、弄垮 Ollama。
 
 ## 权限边界

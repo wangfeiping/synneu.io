@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import '../data/call_audio_capture.dart';
 import '../data/matrix_service.dart';
 import '../domain/im_models.dart';
 import 'delete_conversation.dart';
@@ -158,6 +160,16 @@ class _RoomListView extends ConsumerWidget {
                 final keeper = ref.read(connectionKeeperProvider);
                 await keeper.setEnabled(!keeper.enabled);
               }
+              if (v == 'captureAudio') {
+                await CallAudioCapture.setEnabled(!CallAudioCapture.enabled);
+                if (!context.mounted) return;
+                final effect = CallAudioCapture.needsRestart ? '，请完全退出 App 再打开后生效' : '';
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                  content: Text(CallAudioCapture.enabled
+                      ? '录屏可以录到对方的声音$effect。打开期间听筒和蓝牙通话不起作用'
+                      : '录屏不再录到通话声音$effect'),
+                ));
+              }
               if (v == 'background' && context.mounted) await ensureBackgroundAllowed(context, force: true);
             },
             itemBuilder: (_) => [
@@ -172,6 +184,12 @@ class _RoomListView extends ConsumerWidget {
                 checked: ref.read(connectionKeeperProvider).enabled,
                 child: const Text('锁屏后保持连接'),
               ),
+              if (CallAudioCapture.available && defaultTargetPlatform == TargetPlatform.android)
+                CheckedPopupMenuItem(
+                  value: 'captureAudio',
+                  checked: CallAudioCapture.enabled,
+                  child: const Text('允许录屏录到通话声音'),
+                ),
               const PopupMenuItem(value: 'background', child: Text('后台运行设置')),
               const PopupMenuItem(value: 'logout', child: Text('退出登录')),
             ],

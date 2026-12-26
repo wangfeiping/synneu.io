@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hmac
 import os
 import re
@@ -69,7 +70,16 @@ class Config:
             if p["type"] not in ("openai", "anthropic", "duplex"):
                 raise ValueError(f"供应商 {n}：未知类型 {p['type']}")
             providers[n] = Provider(name=n, **{**p, "base_url": p["base_url"].rstrip("/")})
-        models = {n: Model(name=n, **{**m, "provider": providers[m["provider"]]}) for n, m in raw["models"].items()}
+        models = {}
+        for n, m in raw["models"].items():
+            if target := m.get("alias"):        # 另一个模型的别名，参数也用它的
+                if target not in raw["models"] or "alias" in raw["models"][target]:
+                    raise ValueError(f"模型 {n} 指向不存在的模型 {target}")
+                m = raw["models"][target]
+            defaults = dict(m.get("defaults") or {})
+            if ref := defaults.pop("speaker_ref", None):    # 参考声音文件，相对于 config.yaml
+                defaults["speaker_ref_b64"] = base64.b64encode((Path(path).parent / ref).read_bytes()).decode()
+            models[n] = Model(name=n, **{**m, "provider": providers[m["provider"]], "defaults": defaults})
         clients = []
         for n, c in raw["clients"].items():
             if not c.get("token"):

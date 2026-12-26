@@ -114,6 +114,7 @@ def gw(upstream, tmp_path, monkeypatch):
     seen.clear()
     script.clear()
     cfg = tmp_path / "config.yaml"
+    (tmp_path / "ref.wav").write_bytes(b"ref")
     cfg.write_text(f"""
 providers:
   local: {{type: openai, base_url: "{upstream}/v1", max_concurrency: 2, reserved_realtime: 1}}
@@ -128,9 +129,11 @@ models:
   claude: {{provider: anthropic, model: claude-opus-5-5, defaults: {{reasoning_effort: medium}}}}
   nokey: {{provider: nokey, model: x}}
   stt: {{provider: local, model: sense, kind: stt}}
-  tts: {{provider: local, model: koko, kind: tts}}
+  tts: {{alias: "${{TTS_MODEL:-koko}}"}}
+  koko: {{provider: local, model: koko, kind: tts, defaults: {{voice: "50"}}}}
+  clone: {{provider: local, model: q3, kind: tts, defaults: {{lang: auto, stream_format: audio, speaker_ref: ref.wav}}}}
 clients:
-  bot: {{token: {T_BOT}, models: [chat-default, claude, stt, tts]}}
+  bot: {{token: {T_BOT}, models: [chat-default, claude, stt, tts, clone]}}
   cl: {{token: {T_CLAUDE}, models: [claude, nokey], paid_tokens_per_day: 200}}
   host: {{token: {T_HOST}, models: [duplex, gone], agent_host: pc}}
   personal: {{token: {T_PERSONAL}, agents: [pc.local, pc.other]}}

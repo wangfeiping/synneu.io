@@ -26,6 +26,15 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 | `screenshot` | 截屏发到聊天里；可让视觉模型描述屏幕内容 | 否 |
 | `mouse_move` / `mouse_scroll` | 移动鼠标、滚动 | 否 |
 | `mouse_click` / `mouse_drag` | 单击、双击、右键、拖动；先发标出位置的截图 | **是，每次** |
+| `open_apps` | 列出开着的应用和窗口数 | 否 |
+| `type_text` / `menu_click` | 把文字或整张表粘贴到指定位置；按路径点菜单，例如“插入 > 图表 > 二维柱形图”；前面写上应用名称会先把它切到最前面，例如“日历 > 退出” | **是，每次** |
+| `list_media` | 列出“影片”文件夹里的视频、音频、图片和时长 | 否 |
+| `make_video` | 用 Final Cut Pro 做视频项目：片段、字幕、转场、配乐一次排好（导入 FCPXML，放在资源库 `~/Movies/synneu.fcpbundle`） | **是，每次** |
+| `find_news` | 找最近一天的新闻视频（YouTube 搜索，或 TikTok 新闻账号）和报道（Google 新闻），返回标题、来源、时间、网址 | 否 |
+| `capture_news` | 在 Safari 打开一条新闻，等广告过去后录一段（带系统声音，静音时也有），没有视频就截图；存到 `~/Movies/简报素材`。要登录、同意条款时停下 | 否 |
+| `read_table` | 读出 Numbers 表格的内容和公式 | 否 |
+| `resize_cells` | 调整 Numbers 的列宽、行高；可以接着说“再宽一点” | **是，每次** |
+| `scroll_table` | Numbers 精确滚动几行、几列 | 否 |
 | `set_volume` / `notify` | 调音量、发系统通知 | 否 |
 
 示例：“看看磁盘还剩多少空间”、“打开 Safari 访问 github.com”、“截个图看看屏幕上有什么”、“把音量调到 30”、“在 ~/code 里 git pull 一下”（需要确认）。
@@ -63,6 +72,7 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
    |---|---|
    | **本地网络（Local Network）** | **必需**：连接 Ubuntu 上的 Matrix / LiveKit / 模型网关。macOS 15+ 不授予时日志里是 `No route to host`（通过 SSH 手动运行不受限制，所以手动测试正常而 launchd 服务连不上）。授予后执行 `launchctl kickstart -k gui/$(id -u)/io.synneu.macbot.text`（voice 同理）重启 |
    | 自动化（Automation）→ 终端 | `run_shell` 在“终端”窗口里执行命令（能看到命令和输出，需要时可以在窗口里输入密码）；未授权时退回后台执行。`.env` 设 `SHOW_TERMINAL=off` 可关闭 |
+   | 自动化（Automation）→ Numbers | 直接读写 Numbers（`read_table`、`type_text` 填单元格、`resize_cells`），写完读回来核对；未授权时改用鼠标，`read_table` 不可用 |
    | 自动化（Automation）→ System Events 等 | AppleScript 控制其他应用、`quit_app`、`list_apps`、`system_status` 里的“最前面的应用” |
    | 辅助功能（Accessibility；macOS 27 改名为“系统与App保护覆盖”） | 允许 **Synneu Mouse**：`mouse_*` 操作鼠标。macOS 27：点 ＋ → 最近请求里的 Synneu Mouse → **覆盖系统保护**（不要点“选取App”，那样只能控制指定的 App）。不要允许 `sshd-keygen-wrapper`。允许 `python3.12`（可选）：System Events 输入文字和按键 |
    | 屏幕录制（Screen Recording，“录屏与系统录音”） | `screenshot`、通话中“看屏幕”。允许后重启：`launchctl kickstart -k gui/$(id -u)/io.synneu.macbot.voice`（text 同理） |
@@ -114,7 +124,7 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 | `ALLOWED_USERS` | — | **必填**，允许下指令的账号：`@test:synneu.io` |
 | `LLM_MODEL` | chat-default | 逻辑模型名；换 `qwen3.5:35b` 工具调用更可靠，但更慢 |
 | `VISION_MODEL` | vision | 截图描述 |
-| `CONFIRM_MODE` | risky | risky / always / never |
+| `CONFIRM_MODE` | risky | risky / always / never（都不确认，仅测试用；文字和语音都生效） |
 | `WORK_DIR` | ~ | 终端命令的工作目录 |
 
 ## 测试

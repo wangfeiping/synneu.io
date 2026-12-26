@@ -52,7 +52,8 @@ agent 有会话、会执行工具、会停下来等确认，所以不放在聊�
 | `duplex` | 本地 omni（MiniCPM-o 4.5），只用于 `WS /duplex` |
 | `vision` | 本地 qwen3-vl |
 | `claude` | Anthropic `CLAUDE_MODEL`（付费） |
-| `stt` / `tts` | 本地 SenseVoice / Kokoro |
+| `stt` | 本地 SenseVoice |
+| `tts` | `TTS_MODEL` 指定的模型：`kokoro` 或 `qwen-tts` |
 
 ## 配置（`config.yaml`）
 

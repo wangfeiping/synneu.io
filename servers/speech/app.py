@@ -23,6 +23,8 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
+import words
+
 log = logging.getLogger("speech")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -50,7 +52,7 @@ def _load_tts() -> sherpa_onnx.OfflineTts:
         model=f"{TTS_DIR}/model.onnx",
         voices=f"{TTS_DIR}/voices.bin",
         tokens=f"{TTS_DIR}/tokens.txt",
-        lexicon=f"{TTS_DIR}/lexicon-us-en.txt,{TTS_DIR}/lexicon-zh.txt",
+        lexicon=f"{TTS_DIR}/lexicon-us-en.txt,{words.BRANDS},{TTS_DIR}/lexicon-zh.txt",
         data_dir=f"{TTS_DIR}/espeak-ng-data",
         dict_dir=f"{TTS_DIR}/dict",
     )
@@ -67,6 +69,7 @@ def _load_tts() -> sherpa_onnx.OfflineTts:
 t0 = time.time()
 stt = _load_stt()
 tts = _load_tts()
+spell = words.Speller(words.load(f"{TTS_DIR}/lexicon-us-en.txt", words.BRANDS))
 TTS_SR = tts.sample_rate
 log.info("models loaded in %.1fs (tts sample_rate=%d, speakers=%d)", time.time() - t0, TTS_SR, tts.num_speakers)
 
@@ -151,7 +154,7 @@ def _to_pcm16(samples) -> bytes:
 
 @app.post("/v1/audio/speech")
 async def speech(req: SpeechRequest):
-    text = req.input.strip()
+    text = spell(req.input.strip())      # 词典里没有的英文词换成念得出来的写法，不然会整个跳过
     if not text:
         raise HTTPException(400, "empty input")
     sid, speed = _sid(req.voice), req.speed or 1.0
