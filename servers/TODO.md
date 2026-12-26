@@ -131,7 +131,9 @@
 
 ---
 
-# TODO：用 Tailscale 远程访问（2026-12-24 规划，未安装）
+# TODO：用 Tailscale 远程访问（2026-12-24 规划）
+
+> 2026-12-26：Ubuntu 和 mini 都已各自安装（`scripts/install-tailscale.sh`，系统服务），没有用下面的子网路由。mini 上的 synneu 已支持 Tailscale 地址；Ubuntu 上的 synneu 还没改。待办：关闭两台的密钥过期、Ubuntu BIOS 来电自动开机、第 3 节的手机实测。
 
 目标：路由器不开放任何端口，在外面也能远程登录 Ubuntu 和 Mac mini、使用 synneu。先于上面的中转机方案试用。
 

@@ -21,6 +21,7 @@ App 登录页展开“服务器地址”，填 `https://<Mac 的 IP>:50010` 和 
 
 Mac 有公网 IPv6 地址，监听 IPv6 就等于对互联网开放，所以这里都只用 IPv4。
 
+- 在外面用（Tailscale）：先 `./build.sh tailscale`，再 `sudo ./install-tailscale.sh`（在 `scripts/` 里，要一起传过来），它是系统服务，不登录桌面也会启动。然后用 `tls-mac.sh` 重新签证书（带上局域网和 Tailscale 两个地址），运行 `./install.sh`。手机打开 Tailscale，App 里填 Tailscale 地址；在家也可以一直用这个地址。
 - IP 变了：重新签证书，改 `.env` 的 `LAN_IP`，再运行 `./install.sh`。最好在路由器上固定 IP。
 - 数据在 `data/`，密钥在 `.env`，日志在 `~/Library/Logs/synneu/`。`build/` 只在编译时用，可以删掉。
 - 停用：`./install.sh uninstall`（数据保留）。

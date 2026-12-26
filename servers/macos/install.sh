@@ -35,6 +35,9 @@ add TEST_USER test
 add TEST_PASSWORD "$(rand 40 | tr 'A-Z' 'a-z' | tr -d '01lo' | cut -c 1-12)"
 add MAC_BOT_USER mac
 add MAC_BOT_PASSWORD "$(rand 24)"
+# 装了 Tailscale 就同时用它的地址，在外面也能通话；没连上时沿用 .env 里记下的
+TS=$(/usr/local/bin/tailscale ip -4 2>/dev/null | head -1 || true)
+[[ -z $TS ]] || { grep -v '^TAILSCALE_IP=' .env > .env.new; echo "TAILSCALE_IP=$TS" >> .env.new; mv .env.new .env; }
 set -a; source ./.env; set +a
 mkdir -p data/media "$LA" "$LOGS"
 [[ -f data/signing.key ]] || synapse-venv/bin/generate_signing_key -o data/signing.key
@@ -92,7 +95,8 @@ rtc:
   port_range_end: 50100
   use_external_ip: false
   node_ip: $LAN_IP
-  ips: {includes: ["$LAN_IP/32"]}
+  advertise_internal_ip: true  # 否则所有地址都被改写成 node_ip，Tailscale 上通话接不通
+  ips: {includes: [$LAN_IP/32${TAILSCALE_IP:+, $TAILSCALE_IP/32}]}
   stun_servers: []
 keys: {"$LIVEKIT_API_KEY": "$LIVEKIT_API_SECRET"}
 room: {empty_timeout: 300, departure_timeout: 200}
@@ -119,7 +123,9 @@ XML
 }
 up() { for _ in $(seq 60); do curl -fsS -m 2 "$1" >/dev/null 2>&1 && { echo "✔ $2"; return 0; }; sleep 0.5; done; echo "✘ $2 没有启动，看 $LOGS"; exit 1; }
 service synapse 'exec synapse-venv/bin/python -m synapse.app.homeserver -c data/homeserver.yaml'
-service livekit 'exec bin/livekit-server --config data/livekit.yaml'
+# LiveKit 只在启动时读一次网卡。开机时它比网络先起来就会一直接不通电话，所以等地址都有了再启动（最多 90 秒）
+service livekit "for i in {1..90}; do a=\$(ifconfig); [[ \$a == *'inet $LAN_IP '* ]] ${TAILSCALE_IP:+&amp;&amp; [[ \$a == *'inet $TAILSCALE_IP '* ]]} &amp;&amp; break; sleep 1; done
+exec bin/livekit-server --config data/livekit.yaml"
 service rtc-auth 'set -a; source ./.env; set +a; unset TEST_PASSWORD MAC_BOT_PASSWORD REGISTRATION_SECRET MACAROON_SECRET FORM_SECRET
 export HOMESERVER_URL=http://127.0.0.1:50000 LIVEKIT_PUBLIC_URL=wss://$LAN_IP:50012 LIVEKIT_PORT=50002 LIVEKIT_TLS_PORT=50012
 export DIRECTORY_DB="sqlite:$PWD/data/homeserver.db" VOICE_AGENTS="mac-ai=@$MAC_BOT_USER:$SERVER_NAME"
@@ -139,3 +145,7 @@ register() {
 register "$TEST_USER" "$TEST_PASSWORD"
 register "$MAC_BOT_USER" "$MAC_BOT_PASSWORD"
 echo "✔ App 里填：https://$LAN_IP:50010 和 https://$LAN_IP:50011，用户名 ${TEST_USER}，密码在 ${DIR}/.env 的 TEST_PASSWORD"
+if [[ -n ${TAILSCALE_IP:-} ]]; then
+  echo "  在外面（手机要打开 Tailscale）填：https://$TAILSCALE_IP:50010 和 https://$TAILSCALE_IP:50011"
+  openssl x509 -in tls/server.crt -noout -text | grep -qF "IP Address:$TAILSCALE_IP" || echo "✘ 证书里没有 ${TAILSCALE_IP}，用 scripts/tls-mac.sh 重新签发"
+fi
