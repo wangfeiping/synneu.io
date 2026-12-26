@@ -41,7 +41,7 @@
 | ROCm | `/opt/rocm-6.4.2` | **注意**：社区反馈 gfx1151 上 ROCm 6.x 的 PyTorch 官方 wheel 经常退回 CPU 或挂死，语音模型建议用 ROCm 7.x / TheRock 镜像 |
 | Ollama | 已装，已有 qwen3.5:9b / 35b / 122b、gemma4、deepseek-r1 等 | 本地 LLM 现成可用 |
 | 磁盘 | `/` 只剩 46 GB；`/home` 还有 227 GB | **Docker 数据和模型目录要放到 `/home`** |
-| 网络 | 局域网 192.168.3.7（Wi-Fi） | 手机在外网时要组网，见第 5 节 |
+| 网络 | 局域网（Wi-Fi），地址见 `.env` | 手机在外网时要组网，见第 5 节 |
 | Docker | 29.10.2 | 满足要求 |
 | 已有项目 | `/opt/livetalking` | 之前尝试过数字人或实时对话，模型可以复用 |
 

@@ -112,7 +112,7 @@ python scripts/e2e_test.py --user <用户名> --password <密码> --gateway-toke
 | TCP 50001 | rtc-auth（通话令牌） |
 | TCP 50002 | LiveKit 信令 |
 | TCP 50003 | LiveKit ICE/TCP 备用通道（UDP 不通时用） |
-| TCP 50004 | model-gateway（需令牌）。只监听本机和 `GATEWAY_BIND`（默认 `PUBLIC_HOST`），**不监听 IPv6**，公网访问不到 |
+| TCP 50004 | model-gateway（需令牌）。只监听本机和 `GATEWAY_BIND`（默认 `PUBLIC_HOST`）、`TAILSCALE_HOST`，**不监听 IPv6**，公网访问不到 |
 | TCP 50005 | Element Web（profile `web`） |
 | TCP 50006 | duplex-agent（rtc-auth 调用，需密钥） |
 | TCP 50010 / 50011 / 50012 | 上面 50000 / 50001 / 50002 的 HTTPS / WSS 入口，App 用这三个（见下面“HTTPS”） |
@@ -135,6 +135,23 @@ python scripts/e2e_test.py --user <用户名> --password <密码> --gateway-toke
 - 运营商分配的 IPv6 前缀可能会变；变了要改 `SYNNEU_SERVER_HOST`、运行 `./scripts/tls.sh` 换证书、重新打包，并更新路由器规则。长期方案是域名 + 公共证书。
 - 测试：`python scripts/e2e_test.py ...`（默认连 `.env` 的 `PUBLIC_HOST`），或加 `--host "[IPv6]"`
 - **地址都从 `.env` 读**：服务器地址、服务之间互相访问的地址、各模型服务的地址，见 `.env.example` 开头的“地址”一段。仓库里不写真实地址；改完运行 `docker compose up -d`。监听端口是固定的（路由器规则和 App 都依赖它们）。
+
+### 用 Tailscale 在外面访问
+
+不需要在路由器上开放端口。服务器和手机都装 Tailscale，登录同一个账号：
+
+```bash
+sudo ./scripts/install-tailscale.sh     # 注册为系统服务，开机启动，不需要登录桌面；Mac 见脚本开头的说明
+./scripts/init.sh                       # 把本机的 Tailscale 地址写进 .env 的 TAILSCALE_HOST
+./scripts/tls.sh                        # 证书加上这个地址
+docker compose up -d --build livekit model-gateway   # LiveKit、model-gateway 用上新地址
+./scripts/build-apk.sh                  # 先把 .env 的 SYNNEU_SERVER_HOST 设成 Tailscale 地址：App 默认走 Tailscale，在家没开 Tailscale 时自动改用局域网
+```
+
+- 不重新打包也行：在 App 登录页的“服务器地址”里填 `https://<Tailscale 地址>:50010` 和 `:50011`。已登录的要先退出，App 不会自动换地址。
+- 已有的 `livekit/livekit.yaml` 不会被 `init.sh` 改写：在 `node_ip` 下面加上 `advertise_internal_ip: true` 和 `ips: {excludes: ["172.16.0.0/12"]}`，否则能登录、但通话接不通。
+- Mac mini 的 `bot/.env` 也可以用 `TAILSCALE_HOST` 连服务器。
+- 在管理后台给服务器关闭密钥过期（Disable key expiry），否则约 180 天后掉线。
 
 ### HTTPS（私有证书）
 

@@ -78,7 +78,20 @@ services:
     image: livekit/livekit-server:v1.14.1
     restart: unless-stopped
     network_mode: host       # 50002 信令 / 50003 ICE-TCP / UDP 50000-50100
-    command: ["--config", "/etc/livekit.yaml"]
+    environment:
+      WAIT_IPS: ${PUBLIC_HOST} ${TAILSCALE_HOST:-}
+    # LiveKit 只在启动时读一次网卡：开机时比网络先起来，通话就一直接不通。所以等地址都有了再启动（最多 90 秒）
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        n=0
+        for h in $$WAIT_IPS; do
+          case $$h in *[!0-9.]*) continue ;; esac      # 域名、IPv6 不等
+          until ip -4 -o addr | grep -qF " $$h/" || [ $$n -ge 90 ]; do n=$$((n+1)); sleep 1; done
+        done
+        exec /livekit-server --config /etc/livekit.yaml
+    command: []
     volumes:
       - ./livekit/livekit.yaml:/etc/livekit.yaml:ro
 
@@ -130,7 +143,7 @@ services:
     restart: unless-stopped
     network_mode: host       # 需要访问宿主机 127.0.0.1 上的 Ollama / speech；监听 50004
     environment:
-      GATEWAY_BIND: ${GATEWAY_BIND:-${PUBLIC_HOST}}   # 局域网 IPv4；PUBLIC_HOST 是域名时要在 .env 里单独设置
+      GATEWAY_BIND: ${GATEWAY_BIND:-${PUBLIC_HOST}},${TAILSCALE_HOST:-}   # 局域网和 Tailscale 的 IPv4；PUBLIC_HOST 是域名时要在 .env 里单独设置
       # 各模型服务的地址（空 = config.yaml 里的默认值）
       OLLAMA_URL: ${OLLAMA_URL:-}
       REFLEX_URL: ${REFLEX_URL:-}

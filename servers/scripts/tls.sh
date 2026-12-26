@@ -4,7 +4,7 @@
 #   data/tls/ca/ca.crt          根证书，build-apk.sh 把它打包进 APK。里面没有 IP 地址
 #   data/tls/server/server.*    nginx（compose 的 tls 服务）用的密钥和证书
 #
-# 证书里的地址：本机、.env 的 PUBLIC_HOST 和 SYNNEU_SERVER_HOST（同名环境变量优先），以及命令行参数里的其他 IP / 域名。
+# 证书里的地址：本机、.env 的 PUBLIC_HOST、SYNNEU_SERVER_HOST、TAILSCALE_HOST（同名环境变量优先），以及命令行参数里的其他 IP / 域名。
 # 地址变了：重新运行本脚本，它会换证书并让 nginx 重新加载；App 信任的是根证书，不用因为换证书重新打包。
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,6 +12,7 @@ umask 077
 env_val() { sed -n "s/^$1=//p" .env | tail -1; }
 extra_host=${SYNNEU_SERVER_HOST:-$(env_val SYNNEU_SERVER_HOST)}
 PUBLIC_HOST=$(env_val PUBLIC_HOST)
+TAILSCALE_HOST=$(env_val TAILSCALE_HOST)
 ca=data/tls/ca srv=data/tls/server
 mkdir -p "$ca" "$srv"
 
@@ -28,7 +29,7 @@ fi
 
 # IP 和域名在证书里的写法不同
 san="DNS:localhost,IP:127.0.0.1,IP:::1"
-for h in "$PUBLIC_HOST" "$extra_host" "$@"; do
+for h in "$PUBLIC_HOST" "$extra_host" "$TAILSCALE_HOST" "$@"; do
   h=${h#[}; h=${h%]}
   [[ -n $h ]] || continue
   if [[ $h == *:* || $h =~ ^[0-9.]+$ ]]; then e="IP:$h"; else e="DNS:$h"; fi

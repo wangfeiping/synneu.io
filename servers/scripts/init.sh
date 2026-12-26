@@ -36,6 +36,9 @@ fi
 # 旧版 .env 升级：补上后来新增的变量
 add_var() { grep -q "^$1=" .env || { echo "▶ .env 新增 $1"; echo "$1=$2" >> .env; }; }
 add_var SYNNEU_SERVER_HOST ""
+ts_ip=$(tailscale ip -4 2>/dev/null | head -1 || true)
+add_var TAILSCALE_HOST "$ts_ip"
+[[ -z $ts_ip ]] || sed -i "s/^TAILSCALE_HOST=$/TAILSCALE_HOST=$ts_ip/" .env   # 先部署、后装 Tailscale 的情况
 add_var TEST_FEATURES false
 add_var MAC_BOT_USER mac
 add_var MAC_BOT_PASSWORD "$(rand 24)"
@@ -134,6 +137,8 @@ rtc:
   port_range_end: 50100
   use_external_ip: false
   node_ip: ${PUBLIC_HOST}
+  advertise_internal_ip: true       # 否则所有 IPv4 都被改写成 node_ip，走 Tailscale 时通话接不通
+  ips: {excludes: ["172.16.0.0/12"]}   # 不公布 Docker 网桥的地址
 keys:
   ${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}
 room:

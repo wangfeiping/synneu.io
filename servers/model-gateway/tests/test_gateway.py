@@ -205,3 +205,16 @@ def test_disconnect_releases_slot(gw):
         return gateway.app.state.usage.db.execute("SELECT status FROM calls").fetchall()
     assert gw.portal.call(run) == [("cancelled",)]
     assert gateway.app.state.gates["local"].active == 0
+
+
+def test_listen_before_address_ready():
+    """开机时 Tailscale 的地址可能还没就绪：Linux 上也要能先监听，不能让整个网关起不来。"""
+    import sys
+
+    listen = gateway.listen
+    if sys.platform != "linux":
+        pytest.skip("只有 Linux 支持 IP_FREEBIND")
+    socks = listen(["127.0.0.1", "192.0.2.1"], 0)
+    assert [s.getsockname()[0] for s in socks] == ["127.0.0.1", "192.0.2.1"]
+    for s in socks:
+        s.close()

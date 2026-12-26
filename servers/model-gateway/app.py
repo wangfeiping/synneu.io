@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import socket
+import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -433,13 +434,15 @@ def listen(addrs: list[str], port: int) -> list[socket.socket]:
         # 必须写明 IPPROTO_TCP：asyncio 据此设置 TCP_NODELAY，否则小响应会多等约 40 ms
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if sys.platform == "linux":     # IP_FREEBIND：开机时 Tailscale 等地址还没就绪也能先监听
+            s.setsockopt(socket.IPPROTO_IP, 15, 1)
         s.bind((a, port))
         out.append(s)
     return out
 
 
 if __name__ == "__main__":
-    # 只监听本机和局域网 IPv4（GATEWAY_BIND），不监听 IPv6：公网访问不到
+    # 只监听本机、局域网和 Tailscale 的 IPv4（GATEWAY_BIND），不监听 IPv6：公网访问不到
     binds = ["127.0.0.1", *[a.strip() for a in os.environ.get("GATEWAY_BIND", "").split(",") if a.strip()]]
     port = int(os.environ.get("PORT", "50004"))
     log.info("监听 %s 端口 %d", "、".join(binds), port)
