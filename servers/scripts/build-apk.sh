@@ -60,8 +60,11 @@ git checkout -- analysis_options.yaml android/gradle.properties 2>/dev/null || t
 
 out=build/app/outputs/flutter-apk
 rm -f "$out/synneu-android-arm64.zip"
-# pigz -11（zopfli）比 zip -9 小约 1MB，方便过 30MB 的上传限制
+# pigz -11（zopfli）比 zip -9 小约 1MB；加大分块（-b）和拆分数（-J）再小一点，才能过 30 MiB 的上传限制
 (cd "$out" && cp app-arm64-v8a-release.apk synneu.apk && if command -v pigz >/dev/null; then
-   pigz -11 -K synneu.apk && mv synneu.apk.zip synneu-android-arm64.zip
+   pigz -11 -b 1024 -J 300 -K synneu.apk && mv synneu.apk.zip synneu-android-arm64.zip
  else zip -q -9 synneu-android-arm64.zip synneu.apk && rm synneu.apk; fi)
 ls -l "$out/app-arm64-v8a-release.apk" "$out/synneu-android-arm64.zip"
+if (( $(stat -c %s "$out/synneu-android-arm64.zip") > 30 * 1024 * 1024 )); then
+  echo "⚠ zip 超过 30 MiB，可能发不到手机上" >&2
+fi
