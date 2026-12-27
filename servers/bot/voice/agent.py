@@ -144,6 +144,10 @@ async def entrypoint(ctx: JobContext) -> None:
         share = agent.screen = ScreenShare(ctx.room, caller, note, session.say)
         ctx.add_shutdown_callback(share.aclose)
 
+        @session.on("agent_state_changed")
+        def _on_state(ev) -> None:
+            share.speaking = ev.new_state == "speaking"
+
     @session.on("conversation_item_added")
     def _on_item(ev: ConversationItemAddedEvent) -> None:
         item = ev.item

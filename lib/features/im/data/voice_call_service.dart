@@ -84,6 +84,8 @@ class VoiceCallService extends ChangeNotifier {
   bool _muted = false;
   VideoTrack? _screen;
   bool _screenBusy = false;
+  bool _soundBusy = false;
+  bool _soundWanted = false; // 断线重新加入后，自动恢复电脑声音
   bool _screenWanted = false; // 断线重新加入后，自动恢复之前打开的画面
   CallMode _mode = CallMode.standard;
   AudioRoute _route = AudioRoute.speaker;
@@ -126,6 +128,15 @@ class VoiceCallService extends ChangeNotifier {
 
   /// 这个 AI 支持“看屏幕”（能操作电脑的 bot 会在参与者属性里说明）
   bool get screenAvailable => inCall && _agent?.attributes[_screenKey] != null;
+
+  /// 正在听对方电脑的声音
+  bool get soundOn => _agent?.attributes[_soundKey] == 'on';
+
+  /// 可以打开电脑声音：对方支持，并且正在看画面
+  bool get soundAvailable => inCall && _screen != null && _agent?.attributes[_soundKey] != null;
+
+  /// 正在等对方打开或关闭电脑声音
+  bool get soundBusy => _soundBusy;
 
   /// 正在等对方打开或关闭画面
   bool get screenBusy => _screenBusy;
@@ -170,6 +181,7 @@ class VoiceCallService extends ChangeNotifier {
     agentIdentity = null;
     _muted = false;
     _screenWanted = false;
+    _soundWanted = false;
     _reconnecting = false;
     _setState(CallState.connecting);
 
@@ -264,37 +276,56 @@ class VoiceCallService extends ChangeNotifier {
   // 服务端见 servers/bot/voice/screen_share.py：属性 off / on 表示是否支持、是否打开；用同名 RPC 开关。
 
   static const _screenKey = 'io.synneu.screen';
+  static const _soundKey = 'io.synneu.screen_audio'; // 电脑声音，用法相同；要先打开画面
 
   RemoteParticipant? get _agent => _room?.remoteParticipants[agentIdentity];
 
   /// 打开或关闭对方电脑的画面；失败时返回原因
   Future<String?> setScreen(bool on) async {
-    final room = _room;
-    final agent = agentIdentity;
-    if (room == null || agent == null || _screenBusy) return null;
+    if (_room == null || agentIdentity == null || _screenBusy) return null;
     _screenBusy = true;
     _screenWanted = on;
+    if (!on) _soundWanted = false; // 对方关画面时会一起关掉声音
     notifyListeners();
+    final err = await _switch(_screenKey, on);
+    if (err != null) _screenWanted = false;
+    _screenBusy = false;
+    notifyListeners();
+    return err;
+  }
+
+  /// 打开或关闭对方电脑的声音；失败时返回原因
+  Future<String?> setSound(bool on) async {
+    if (_room == null || agentIdentity == null || _soundBusy) return null;
+    _soundBusy = true;
+    _soundWanted = on;
+    notifyListeners();
+    final err = await _switch(_soundKey, on);
+    if (err != null) _soundWanted = false;
+    _soundBusy = false;
+    notifyListeners();
+    return err;
+  }
+
+  Future<String?> _switch(String key, bool on) async {
     try {
-      await room.localParticipant!.performRpc(PerformRpcParams(
-        destinationIdentity: agent,
-        method: _screenKey,
+      await _room!.localParticipant!.performRpc(PerformRpcParams(
+        destinationIdentity: agentIdentity!,
+        method: key,
         payload: jsonEncode({'on': on}),
         responseTimeoutMs: const Duration(seconds: 25),
       ));
       return null;
     } catch (e) {
-      debugPrint('screen: $e');
-      _screenWanted = false;
+      debugPrint('$key: $e');
       return e is RpcError && e.code == 1500 ? e.message : '没有成功，请再试一次';
-    } finally {
-      _screenBusy = false;
-      notifyListeners();
     }
   }
 
   Future<void> _restoreScreen() async {
+    final sound = _soundWanted;
     if (_screenWanted && _agent?.attributes[_screenKey] == 'off') await setScreen(true);
+    if (sound && _screenWanted && _agent?.attributes[_soundKey] == 'off') await setSound(true);
   }
 
   void _onTrack(RemoteTrackPublication pub, Track? track) {
@@ -433,6 +464,7 @@ class VoiceCallService extends ChangeNotifier {
       ..on<ParticipantConnectedEvent>((e) => _onRemote(e.participant))
       ..on<ParticipantAttributesChanged>((e) {
         if (!_reconnecting && !_screenBusy && e.attributes[_screenKey] == 'off') _screenWanted = false; // 对方关掉了
+        if (!_reconnecting && !_soundBusy && e.attributes[_soundKey] == 'off') _soundWanted = false;
         _readAgentState(e.participant);
         notifyListeners();
       })

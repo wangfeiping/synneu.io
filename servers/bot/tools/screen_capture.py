@@ -2,7 +2,8 @@
 
 - MacCapture：ScreenCaptureKit，由系统缩放到指定大小、带鼠标指针；需要“屏幕录制”权限。只在画面变化时产生新的一帧。
 - DesktopCapture：@ubuntu 的虚拟桌面，画面由 desktop/server.py 经 unix socket 发来。
-- TestCapture：移动的测试图案，不需要权限，用来检查链路（.env 设 SCREEN_SHARE=test）。
+- MacAudio：同一套系统接口采集电脑正在播放的声音，电脑静音时也有；和“屏幕录制”是同一个权限。
+- TestCapture、TestAudio：移动的测试图案，不需要权限，用来检查链路（.env 设 SCREEN_SHARE=test）。
 
 用法：cap = create(); cap.start(); cap.latest() → Frame；失败时抛 CaptureError（文字可以直接给用户看）。
 """
@@ -15,6 +16,7 @@ import platform
 import socket
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 
 from core.settings import TOOLS
@@ -24,6 +26,7 @@ MODE = os.environ.get("SCREEN_SHARE", "on").strip().lower()   # on / off / test
 MAX_WIDTH, MAX_HEIGHT = 1920, 1080
 FPS = 12
 STALL_SECONDS = 2.5
+AUDIO_RATE, AUDIO_CHANNELS = 48000, 2
 NO_PERMISSION = ("没有“屏幕录制”权限。请在 Mac 的“系统设置 → 隐私与安全性 → 录屏与系统录音”里允许 python3.12，"
                  "然后重启语音服务")
 
@@ -64,6 +67,15 @@ def create() -> "MacCapture | DesktopCapture | TestCapture":
     return DesktopCapture() if "desktop" in TOOLS else MacCapture()
 
 
+def audio_available() -> bool:
+    """能不能传电脑的声音：现在只有 Mac 可以。"""
+    return available() and (MODE == "test" or "desktop" not in TOOLS)
+
+
+def create_audio() -> "MacAudio | TestAudio":
+    return TestAudio() if MODE == "test" else MacAudio()
+
+
 class TestCapture:
     size = (1280, 720)
 
@@ -84,6 +96,25 @@ class TestCapture:
         x = n * 12 % (w - 80)
         y[h // 2 - 40:h // 2 + 40, x:x + 80] = 235
         return Frame(n, w, h, y.tobytes() + b"\x80" * (w * h // 2))
+
+
+class TestAudio:
+    """440 Hz 的测试音。"""
+
+    def start(self) -> None:
+        self.t0, self.n = time.monotonic(), 0
+
+    def stop(self) -> None:
+        pass
+
+    def error(self) -> str | None:
+        return None
+
+    def read(self) -> bytes:
+        import numpy as np
+        end = int((time.monotonic() - self.t0) * AUDIO_RATE)
+        t, self.n = np.arange(self.n, end), end
+        return np.repeat((np.sin(t * 2 * np.pi * 440 / AUDIO_RATE) * 6000).astype(np.int16), AUDIO_CHANNELS).tobytes()
 
 
 class DesktopCapture:
@@ -156,10 +187,12 @@ def _make_output_class():
 
         class SynneuScreenOutput(NSObject, protocols=[objc.protocolNamed("SCStreamOutput"), objc.protocolNamed("SCStreamDelegate")]):
             def stream_didOutputSampleBuffer_ofType_(self, stream, sample, kind):
-                self.owner._on_sample(sample)
+                if owner := self.owner:
+                    owner._on_sample(sample)
 
             def stream_didStopWithError_(self, stream, err):
-                self.owner._error = str(err.localizedDescription())
+                if owner := self.owner:
+                    owner._error = str(err.localizedDescription())
 
         _output_class = SynneuScreenOutput
     return _output_class
@@ -293,3 +326,91 @@ class MacCapture:
             self._out.owner = None
             self._out = None
         log.info("screen capture stopped")
+
+
+def pcm16(planar: bytes) -> bytes:
+    """系统给的声音（float32，先左声道、再右声道）→ int16，左右交错。"""
+    import numpy as np
+    a = np.frombuffer(planar, np.float32).reshape(AUDIO_CHANNELS, -1)
+    return (np.clip(a, -1, 1) * 32767).astype(np.int16).T.tobytes()
+
+
+class MacAudio:
+    """电脑正在播放的声音。单独一路采集：开关声音不影响画面。不含本进程自己放的声音。"""
+
+    def __init__(self) -> None:
+        self._stream = self._out = self._queue = None
+        self._chunks: deque[bytes] = deque(maxlen=50)      # 每块约 20 毫秒；来不及发就丢掉旧的，不积压延迟
+        self._error: str | None = None
+        self._beat = 0.0
+
+    def error(self) -> str | None:
+        if self._error:
+            return self._error
+        if self._beat and time.monotonic() - self._beat > STALL_SECONDS:      # 没有声音时系统也会一直送来静音
+            return f"超过 {STALL_SECONDS} 秒没有收到系统的声音回调"
+        return None
+
+    def read(self) -> bytes:
+        """上次读取之后的声音（int16，左右交错）。"""
+        out = []
+        while self._chunks:
+            out.append(self._chunks.popleft())
+        return b"".join(out)
+
+    def _on_sample(self, sample) -> None:
+        self._beat = time.monotonic()
+        try:
+            import CoreMedia
+            buf = CoreMedia.CMSampleBufferGetDataBuffer(sample)
+            if buf is None:
+                return
+            size = CoreMedia.CMBlockBufferGetDataLength(buf)
+            err, data = CoreMedia.CMBlockBufferCopyDataBytes(buf, 0, size, None)
+            if not err:
+                self._chunks.append(pcm16(bytes(data)))
+        except Exception as e:  # 不能让异常传回系统的回调线程
+            log.exception("system audio failed")
+            self._error = f"读取声音失败：{e}"
+
+    def start(self) -> None:
+        import Quartz as Q
+        if not Q.CGPreflightScreenCaptureAccess():
+            raise CaptureError(NO_PERMISSION)
+        import libdispatch
+        import ScreenCaptureKit as SC
+        content, err = MacCapture._wait(SC.SCShareableContent.getShareableContentWithCompletionHandler_, "系统的屏幕列表")
+        if content is None or not content.displays():
+            raise CaptureError(f"无法采集声音：{err.localizedDescription() if err else '没有可用的显示器'}")
+        cfg = SC.SCStreamConfiguration.alloc().init()
+        cfg.setWidth_(16)                              # 这一路只要声音
+        cfg.setHeight_(16)
+        cfg.setCapturesAudio_(True)
+        cfg.setExcludesCurrentProcessAudio_(True)
+        cfg.setSampleRate_(AUDIO_RATE)
+        cfg.setChannelCount_(AUDIO_CHANNELS)
+        self._out = _make_output_class().alloc().init()
+        self._out.owner = self
+        self._queue = libdispatch.dispatch_queue_create(b"io.synneu.audio", None)
+        flt = SC.SCContentFilter.alloc().initWithDisplay_excludingWindows_(content.displays()[0], [])
+        self._stream = SC.SCStream.alloc().initWithFilter_configuration_delegate_(flt, cfg, self._out)
+        ok, err = self._stream.addStreamOutput_type_sampleHandlerQueue_error_(self._out, SC.SCStreamOutputTypeAudio, self._queue, None)
+        if not ok:
+            raise CaptureError(f"无法采集声音：{err.localizedDescription()}")
+        (err,) = MacCapture._wait(self._stream.startCaptureWithCompletionHandler_, "声音采集")
+        if err is not None:
+            self._stream = None
+            raise CaptureError(f"无法采集声音：{err.localizedDescription()}")
+        self._beat = self._beat or time.monotonic()
+        log.info("system audio capture started")
+
+    def stop(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            try:
+                MacCapture._wait(stream.stopCaptureWithCompletionHandler_, "停止采集", 3)
+            except CaptureError as e:
+                log.warning("%s", e)
+        if self._out is not None:
+            self._out.owner = None
+            self._out = None

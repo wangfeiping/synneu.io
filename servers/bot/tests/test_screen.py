@@ -67,7 +67,8 @@ def test_only_caller_switches_and_only_allowed_see():
     from voice.screen_share import ScreenShare
 
     class Local:
-        track_publications = {"a": NS(kind=rtc.TrackKind.KIND_AUDIO, sid="TR_a"), "v": NS(kind=rtc.TrackKind.KIND_VIDEO, sid="TR_v")}
+        track_publications = {"a": NS(kind=rtc.TrackKind.KIND_AUDIO, sid="TR_a"), "s": NS(kind=rtc.TrackKind.KIND_AUDIO, sid="TR_s", source=rtc.TrackSource.SOURCE_SCREENSHARE_AUDIO),
+                              "v": NS(kind=rtc.TrackKind.KIND_VIDEO, sid="TR_v")}
 
         def set_track_subscription_permissions(self, **kw):
             self.kw = kw
@@ -95,3 +96,71 @@ def test_stalled_capture_is_an_error(monkeypatch):
     assert c.error() is None
     now += sc.STALL_SECONDS + 0.1     # 系统不再回调，也没有出错通知
     assert c.error()
+
+
+def test_pcm16_interleaves_and_clips():
+    import numpy as np
+    left, right = np.array([0, .5, 2], np.float32), np.array([0, -.5, -2], np.float32)
+    assert np.frombuffer(sc.pcm16(left.tobytes() + right.tobytes()), np.int16).tolist() == [0, 0, 16383, -16383, 32767, -32767]
+
+
+def test_fade_is_smooth():
+    import numpy as np
+    from voice.screen_share import DUCK, fade
+    loud = np.full(sc.AUDIO_RATE // 50 * 2, 10000, np.int16).tobytes()
+    assert fade(loud, 1.0, 1.0) == (loud, 1.0)
+    gain, last = 1.0, 10000
+    for _ in range(12):
+        out, gain = fade(loud, gain, DUCK)
+        a = np.frombuffer(out, np.int16)[::2].astype(int)
+        assert last - a[0] < 10 and abs(np.diff(a)).max() < 10
+        last = a[-1]
+    assert gain == DUCK and last == int(10000 * DUCK)
+
+
+def test_audio_needs_the_screen_and_stops_with_it(monkeypatch):
+    """电脑声音：没开画面不能开；AI 说话时调低；关画面时一起停。"""
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    import numpy as np
+    from livekit import rtc
+    from voice import screen_share as ss
+    monkeypatch.setattr(sc, "MODE", "test")
+    monkeypatch.setattr(ss, "ALLOWED_USERS", {"@me:x"})
+    monkeypatch.setattr(ss.audit, "record", lambda *a: None)
+    heard, attrs, pubs, gone = [], {}, [], []
+
+    class Source:
+        def __init__(self, *a, **k): pass
+        def capture_frame(self, f):
+            if isinstance(f, rtc.AudioFrame):
+                heard.append(int(np.abs(np.frombuffer(f.data, np.int16)).max()))
+                return asyncio.sleep(0)
+        async def aclose(self): pass
+    monkeypatch.setattr(rtc, "AudioSource", Source)
+    monkeypatch.setattr(rtc, "VideoSource", Source)
+    monkeypatch.setattr(rtc.LocalAudioTrack, "create_audio_track", staticmethod(lambda *a: "a"))
+    monkeypatch.setattr(rtc.LocalVideoTrack, "create_video_track", staticmethod(lambda *a: "v"))
+
+    class Local:
+        track_publications = {}
+        async def publish_track(self, t, o):
+            pubs.append(o.source)
+            return NS(sid=f"TR_{t}")
+        async def unpublish_track(self, sid): gone.append(sid)
+        async def set_attributes(self, a): attrs.update(a)
+        def set_track_subscription_permissions(self, **kw): pass
+
+    async def go():
+        s = ss.ScreenShare(NS(local_participant=Local(), remote_participants={}), "@me:x")
+        assert "先打开画面" in await s.set_audio(True)
+        assert await s.set(True) is None and await s.set_audio(True) is None
+        await asyncio.sleep(.2)
+        assert attrs[ss.AUDIO_KEY] == "on" and heard[-1] > 5000 and rtc.TrackSource.SOURCE_SCREENSHARE_AUDIO in pubs
+        s.speaking = True
+        await asyncio.sleep(.4)
+        assert heard[-1] < 1100
+        assert await s.set(False) is None
+        assert attrs[ss.AUDIO_KEY] == attrs[ss.KEY] == "off" and gone == ["TR_a", "TR_v"] and s._audio_task is None
+    asyncio.run(go())

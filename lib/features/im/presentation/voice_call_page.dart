@@ -196,7 +196,7 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> {
           child: Column(
             children: [
               if (screen != null)
-                ScreenPanel(track: screen, onFullScreen: () => setState(() => _full = true))
+                ScreenPanel(track: screen, call: call, onFullScreen: () => setState(() => _full = true))
               else ...[
               const SizedBox(height: 24),
               _Pulse(active: call.agentState == AgentState.speaking, child: CircleAvatar(

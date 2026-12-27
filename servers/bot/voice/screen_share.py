@@ -2,7 +2,9 @@
 
 - 默认关闭；拨打电话的人点 App 里的“看屏幕”（RPC io.synneu.screen）或说“给我看屏幕”才开始，挂断、断线或说“关掉屏幕”就停；
 - 只有允许操作本机的账号（ALLOWED_USERS）能收到画面：房间里有其他人时，他们只能听到声音；
+- 看屏幕时可以再打开“电脑声音”（RPC io.synneu.screen_audio，默认关），画面关掉时一起停；AI 说话时自动调低；
 - 本 bot 的参与者属性 io.synneu.screen = off / on 告诉 App 是否支持、当前是否打开。没有这个属性就不显示按钮。
+  声音同理，用 io.synneu.screen_audio。
 """
 from __future__ import annotations
 
@@ -23,6 +25,8 @@ from tools import screen_capture as sc
 
 log = logging.getLogger("bot.screen")
 KEY = "io.synneu.screen"
+AUDIO_KEY = "io.synneu.screen_audio"
+DUCK = 0.15                  # AI 说话时电脑声音的音量
 IDLE_FRAME_SECONDS = 1.0     # 画面不变时也每秒补发一帧：新加入或丢包的一端能尽快看到画面
 
 _WHAT = r"(屏幕|桌面|画面|显示器)"
@@ -41,6 +45,18 @@ def voice_command(text: str) -> bool | None:
     return True if ON_RE.match(text) else None
 
 
+def fade(data: bytes, start: float, goal: float) -> tuple[bytes, float]:
+    """调音量，从 start 渐变到 goal（全程约 0.2 秒）。返回（声音，这一段结束时的音量）。"""
+    if start == goal == 1.0:
+        return data, goal
+    import numpy as np
+    a = np.frombuffer(data, np.int16).reshape(-1, sc.AUDIO_CHANNELS)
+    step = 5.0 / sc.AUDIO_RATE * (1 if goal > start else -1)
+    g = start + step * np.arange(1, len(a) + 1)
+    g = np.minimum(g, goal) if goal > start else np.maximum(g, goal)
+    return (a * g[:, None]).astype(np.int16).tobytes(), float(g[-1])
+
+
 class ScreenShare:
     def __init__(self, room: rtc.Room, caller: str, note: Callable[[str], Awaitable[None]] | None = None,
                  say: Callable[[str], object] | None = None) -> None:
@@ -51,6 +67,11 @@ class ScreenShare:
         self._source: rtc.VideoSource | None = None
         self._cap: sc.MacCapture | sc.DesktopCapture | sc.TestCapture | None = None
         self._awake: subprocess.Popen | None = None
+        self.speaking = False                          # AI 正在说话，由 voice/agent.py 设置
+        self._audio: sc.MacAudio | sc.TestAudio | None = None
+        self._audio_pub: rtc.LocalTrackPublication | None = None
+        self._audio_source: rtc.AudioSource | None = None
+        self._audio_task: asyncio.Task | None = None
         self._bg: set[asyncio.Task] = set()
 
     @property
@@ -65,9 +86,19 @@ class ScreenShare:
         self.room.on("local_track_published", lambda *a: self._apply_permissions())
         self.room.on("participant_disconnected", self._left)
         self._apply_permissions()
-        await lp.set_attributes({KEY: "off"})
+        attrs = {KEY: "off"}
+        if sc.audio_available():
+            lp.register_rpc_method(AUDIO_KEY, self._rpc_audio)
+            attrs[AUDIO_KEY] = "off"
+        await lp.set_attributes(attrs)
 
     async def _rpc(self, data: rtc.RpcInvocationData) -> str:
+        return await self._switch(data, self.set)
+
+    async def _rpc_audio(self, data: rtc.RpcInvocationData) -> str:
+        return await self._switch(data, self.set_audio)
+
+    async def _switch(self, data: rtc.RpcInvocationData, do: Callable[[bool], Awaitable[str | None]]) -> str:
         if data.caller_identity != self.caller:
             log.warning("screen request from %s refused", data.caller_identity)
             raise rtc.RpcError(1403, "只有拨打这通电话的人可以打开画面")
@@ -75,7 +106,7 @@ class ScreenShare:
             want = json.loads(data.payload)["on"] is True
         except (ValueError, KeyError, TypeError):
             raise rtc.RpcError(1400, "请求格式不对") from None
-        err = await self.set(want)
+        err = await do(want)
         if err:
             raise rtc.RpcError(1500, err)
         return "ok"
@@ -87,9 +118,10 @@ class ScreenShare:
             t.add_done_callback(self._bg.discard)
 
     def _apply_permissions(self) -> None:
-        """画面只给 ALLOWED_USERS；其他人只能订阅声音。"""
+        """画面和电脑声音只给 ALLOWED_USERS；其他人只能听 bot 说话。"""
         lp = self.room.local_participant
-        audio = [p.sid for p in lp.track_publications.values() if p.kind == rtc.TrackKind.KIND_AUDIO and p.sid]
+        audio = [p.sid for p in lp.track_publications.values() if p.kind == rtc.TrackKind.KIND_AUDIO and p.sid and p is not self._audio_pub
+                 and getattr(p, "source", None) != rtc.TrackSource.SOURCE_SCREENSHARE_AUDIO]
         perms = []
         for ident in {self.caller, *self.room.remote_participants}:
             if ident in ALLOWED_USERS:
@@ -119,6 +151,97 @@ class ScreenShare:
                 await self._stop()
                 return "打开画面失败，请看语音服务的日志"
             return None
+
+    async def set_audio(self, want: bool) -> str | None:
+        """打开或关闭电脑声音；失败时返回给用户看的原因。"""
+        async with self._lock:
+            if want == (self._audio_pub is not None):
+                return None
+            if not want:
+                await self._stop_audio()
+                return None
+            if not self.on:
+                return "先打开画面，再打开电脑声音"
+            try:
+                await self._start_audio()
+            except sc.CaptureError as e:
+                log.warning("system audio: %s", e)
+                await self._stop_audio()
+                return str(e)
+            except Exception:
+                log.exception("system audio failed")
+                await self._stop_audio()
+                return "打开电脑声音失败，请看语音服务的日志"
+            return None
+
+    async def _start_audio(self) -> None:
+        self._audio = sc.create_audio()
+        await asyncio.to_thread(self._audio.start)
+        self._audio_source = rtc.AudioSource(sc.AUDIO_RATE, sc.AUDIO_CHANNELS, queue_size_ms=200)
+        track = rtc.LocalAudioTrack.create_audio_track("screen-audio", self._audio_source)
+        opts = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_SCREENSHARE_AUDIO, dtx=False)
+        opts.audio_encoding.max_bitrate = 96_000
+        self._audio_pub = await self.room.local_participant.publish_track(track, opts)
+        self._apply_permissions()
+        self._audio_task = asyncio.create_task(self._pump_audio())
+        await self.room.local_participant.set_attributes({AUDIO_KEY: "on"})
+        audit.record(self.caller, "语音", "开始听电脑声音", "auto")
+        if self.note:
+            await self.note("🔊 开始传输电脑声音")
+
+    async def _pump_audio(self) -> None:
+        """把电脑声音送出去；AI 说话时调低，音量渐变，不会“咔”一声。"""
+        gain = 1.0
+        try:
+            while True:
+                if data := self._audio.read():
+                    data, gain = fade(data, gain, DUCK if self.speaking else 1.0)
+                    await self._audio_source.capture_frame(rtc.AudioFrame(data, sc.AUDIO_RATE, sc.AUDIO_CHANNELS, len(data) // 2 // sc.AUDIO_CHANNELS))
+                elif e := self._audio.error():         # 换了显示器等，系统会停掉采集
+                    log.info("restart system audio (error=%s)", e)
+                    await asyncio.to_thread(self._audio.stop)
+                    await asyncio.sleep(1)
+                    self._audio = sc.create_audio()
+                    try:
+                        await asyncio.to_thread(self._audio.start)
+                    except sc.CaptureError as err:
+                        log.warning("restart system audio: %s", err)
+                        self._audio._error = str(err)
+                await asyncio.sleep(0.02)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("system audio stopped")
+            t = asyncio.create_task(self.set_audio(False))
+            self._bg.add(t)
+            t.add_done_callback(self._bg.discard)
+
+    async def _stop_audio(self) -> None:
+        was_on = self._audio_pub is not None
+        if self._audio_task and self._audio_task is not asyncio.current_task():
+            self._audio_task.cancel()
+            await asyncio.gather(self._audio_task, return_exceptions=True)
+        self._audio_task = None
+        if self._audio_pub:
+            try:
+                await self.room.local_participant.unpublish_track(self._audio_pub.sid)
+            except Exception as e:  # 房间已经关闭
+                log.info("unpublish audio: %s", e)
+            self._audio_pub = None
+        if self._audio:
+            await asyncio.to_thread(self._audio.stop)
+            self._audio = None
+        if self._audio_source:
+            await self._audio_source.aclose()
+            self._audio_source = None
+        if was_on:
+            audit.record(self.caller, "语音", "停止听电脑声音", "auto")
+            try:
+                await self.room.local_participant.set_attributes({AUDIO_KEY: "off"})
+            except Exception as e:
+                log.info("set attributes: %s", e)
+            if self.note:
+                await self.note("🔊 已停止传输电脑声音")
 
     async def _first_frame(self, cap) -> sc.Frame:
         for _ in range(50):
@@ -198,6 +321,7 @@ class ScreenShare:
         raise RuntimeError("screen capture could not be restarted")
 
     async def _stop(self) -> None:
+        await self._stop_audio()
         was_on = self.on
         if self._task and self._task is not asyncio.current_task():
             self._task.cancel()
