@@ -148,6 +148,23 @@ VOICE_PREFIX = ("（这是实时语音通话，用户的话来自语音识别，
 MARKDOWN_RE = re.compile(r"[*`#>|]+|^\s*[-•]\s+", re.M)
 
 
+# 任务进行中用户插话，按说的内容决定怎么办（停止见 STOP_RE）
+NOTHING_RE = re.compile(r"^[\s，。！？、,.!?嗯啊哦噢呃唉哎喂好的行吧对是]*((再|稍微)?快(一?点|些)[儿啊吧呀]*|继续(做|吧)?|没事|不急|慢慢来|谢谢)?[\s，。！？、,.!?嗯啊哦噢呃唉哎喂好的行吧对是]*$")
+PROGRESS_RE = re.compile(r"(到哪|哪一?步|进度|进展|怎么样了|(好|做完|完成|弄好|搞定|结束)了?[吗没]|还要多久|(在|正)(做|干|忙)(什么|啥|嘛))")
+LATER_RE = re.compile(r"^\s*(然后|接着|之后|随后|另外|顺便|还有|(等|先)?.{0,10}(做完|完成|弄完|结束|搞定|好了)(之后|以后|后|了|再)|.{0,10}(之后|以后)再)")
+
+
+def interruption(text: str) -> str:
+    """插话的种类：stop 停下 / nothing 接着做 / progress 问进度 / later 排在后面 / change 改正、补充或换一件事。"""
+    if STOP_RE.match(text):
+        return "stop"
+    if NOTHING_RE.match(text):
+        return "nothing"
+    if len(text) <= 16 and PROGRESS_RE.search(text):
+        return "progress"
+    return "later" if LATER_RE.match(text) else "change"
+
+
 class _Ask:
     """ZeroClaw 请求批准：把问题念给用户，等用户下一句话。"""
     def __init__(self, text: str) -> None:
@@ -159,7 +176,8 @@ class ZeroClawVoiceAgent(Agent):
 
     - 每通电话一个 ZeroClaw 会话；
     - ZeroClaw 请求批准时念出操作并结束这一段回答，用户下一句“确认 / 取消”决定，然后接着念后面的结果；
-    - 用户说“停 / 取消”或插话打断正在执行的任务时，发 session/cancel（正在执行的命令连同子进程被结束）。
+    - 任务进行中听到声音，只停止说话，任务照常做；识别出内容后按 interruption() 处理：
+      “停 / 取消”和新的要求发 session/cancel（正在执行的命令连同子进程被结束），杂音、“快点”、问进度不影响任务。
     """
 
     screen: ScreenShare | None = None
@@ -174,8 +192,14 @@ class ZeroClawVoiceAgent(Agent):
         self.perm: asyncio.Future | None = None
         self.user_text = ""
         self.mode = "new"  # new：新请求；resume：接着念正在进行的任务
-        self.next_text: str | None = None
-        self.filler_said = False  # 任务进行中用户提出的新请求，当前任务结束后接着处理
+        self.waiting: list[str] = []  # 当前任务结束后接着做的事
+        self.doing = ""               # 正在做的事（用户的原话）
+        self.step = ""                # 最近一次调用的工具
+        self.replacing = False        # 停下是为了换成新的要求：不用说“已经停下了”
+        self.report = False           # 用户问了进度
+        self.heard = 0                # 每次开始回答加一，用来判断被打断后有没有人接着说
+        self.filler_said = False
+        self._resume: asyncio.Task | None = None
 
     async def on_user_turn_completed(self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage) -> None:
         text = merge_spelled(new_message.text_content or "")
@@ -195,16 +219,31 @@ class ZeroClawVoiceAgent(Agent):
         elif running and STOP_RE.match(text):
             await self.zc.cancel(self.sid or "")
             await console.note("⏹ 用户（语音）中断")
+            self.waiting.clear()
             self.mode = "resume"  # 念出中断后的结果
         elif running:
-            self.mode = "resume"  # 还在执行：先把当前任务的结果念完，再处理这句新请求
-            self.next_text = text
+            self.mode = "resume"
+            kind = interruption(text)
+            log.info("while working: %s %r", kind, text)
+            if kind == "progress":
+                self.report = True
+            elif kind == "later":
+                self.waiting.append(text)
+            elif kind == "change":
+                self.waiting.insert(0, f"（上一个要求“{self.doing}”还没做完就被用户打断了{f'，最后一步是：{self.step}' if self.step else ''}。"
+                                       f"用户接着说了下面这句话，可能是改正、补充，也可能是换一件事。结合起来判断现在要做什么，直接做。）\n{text}")
+                self.replacing = True
+                self.doing = f"{self.doing} → {text}"[-200:]
+                await self.zc.cancel(self.sid or "")
         else:
             self.mode = "new"
 
     def _start(self, text: str) -> None:
         log.info("zeroclaw prompt: %r", text)
-        self.filler_said = False
+        self.filler_said = self.replacing = self.report = False
+        self.step = ""
+        if not text.startswith("（上一个要求"):
+            self.doing = text[:200]
         q: asyncio.Queue = asyncio.Queue()
         self.queue = q
 
@@ -223,6 +262,7 @@ class ZeroClawVoiceAgent(Agent):
             if tc.kind == "think" or zc_bridge.rejected(tc, denied):
                 return
             asked = True
+            self.step = tool_action(tc)[:120]
             if self.poster:
                 await self.poster.send(f"🔧 {tool_action(tc)}", tool=True)
             await console.tool_start(tc, "语音")
@@ -274,7 +314,7 @@ class ZeroClawVoiceAgent(Agent):
                     await q.put(rest)
                 if zc_bridge.COLLAPSED in "".join(said) and not zc_bridge.clean_reply("".join(said)):  # 只有占位文字：不能没有回音
                     await q.put("好的，已经做完了。" if tools_done else "抱歉，刚才没有执行，请再说一次。")
-                if r.get("stopReason") == "cancelled":
+                if r.get("stopReason") == "cancelled" and not self.replacing:
                     await q.put("好的，已经停下了。")
             except Exception as e:
                 if tools_done and zc_bridge.EMPTY_ANSWER in str(e):
@@ -288,17 +328,32 @@ class ZeroClawVoiceAgent(Agent):
 
         self.task = asyncio.create_task(run())
 
+    async def _carry_on(self, heard: int) -> None:
+        """回答被声音打断、之后没有识别出话（杂音）：接着念任务的结果。"""
+        await asyncio.sleep(2.5)
+        while self.session.user_state == "speaking":
+            await asyncio.sleep(.3)
+        await asyncio.sleep(.7)                    # 刚说完：等识别结果
+        if heard == self.heard and self.queue and not (self.task.done() and self.queue.empty()):
+            log.info("nothing was said, carry on")
+            self.mode = "resume"
+            self.session.generate_reply()
+
     async def llm_node(self, chat_ctx, tools, model_settings):
+        self.heard += 1
         if self.mode == "new" or self.queue is None:
             if not self.user_text.strip():
                 return
             self._start(self.user_text)
         elif self.task and self.task.done() and self.queue.empty():
-            if not self.next_text:
+            if not self.waiting:
                 return
-            text, self.next_text = self.next_text, None
-            self._start(text)
+            self._start(self.waiting.pop(0))
         q = self.queue
+        if self.report:
+            self.report = False
+            yield f"还在做，现在这一步是：{self.step}。" if self.step else "还在想怎么做，没有做完。"
+            self.filler_said = True
         finished = False
         try:
             first = True
@@ -313,9 +368,8 @@ class ZeroClawVoiceAgent(Agent):
                     continue
                 first = False
                 if item is None:
-                    if self.next_text:  # 接着处理任务进行中用户说的新请求
-                        text, self.next_text = self.next_text, None
-                        self._start(text)
+                    if self.waiting:  # 接着处理任务进行中用户说的新请求
+                        self._start(self.waiting.pop(0))
                         q = self.queue
                         first = True
                         continue
@@ -330,12 +384,14 @@ class ZeroClawVoiceAgent(Agent):
                     yield text
         finally:
             if not finished and self.task and not self.task.done() and not (self.perm and not self.perm.done()):
-                # 回答被用户插话打断，而任务还在进行：中断它
-                log.info("barge-in during zeroclaw turn → cancel")
-                await self.zc.cancel(self.sid or "")
+                # 只停止说话；任务要不要停，等识别出用户说了什么再决定（on_user_turn_completed）
+                log.info("interrupted while working, task goes on")
                 self.mode = "resume"
+                self._resume = asyncio.create_task(self._carry_on(self.heard))
 
     async def aclose(self) -> None:
+        if self._resume:
+            self._resume.cancel()
         if self.sid:
             await self.zc.close_session(self.sid)
         await self.zc.close()
