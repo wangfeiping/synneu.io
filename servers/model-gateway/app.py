@@ -262,7 +262,9 @@ async def usage(req: Request):
     return {"client": client.name, "today": app.state.usage.today(client.name),
             "paid_tokens_today": app.state.usage.paid_today(client.name), "paid_tokens_per_day": client.paid_tokens_per_day,
             "requests_today": {m.model: f"{app.state.budget.used_today(m)}/{m.rpd}"
-                               for n in client.models if (m := app.state.cfg.models[n]).rpd}}
+                               for n in client.models if (m := app.state.cfg.models[n]).rpd},
+            "requests_left": {n: max(0, m.rpd - app.state.budget.used_today(m))      # 按调用方用的名称，方便开始前先查
+                              for n in client.models if (m := app.state.cfg.models[n]).rpd}}
 
 
 def sse(obj: dict) -> bytes:

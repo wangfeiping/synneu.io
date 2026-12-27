@@ -202,3 +202,54 @@ def test_playing_is_not_reported_as_failed(monkeypatch, moving):
     monkeypatch.setattr(macos, "_moving", lambda: moving)
     assert ("正在播放" in macos.menu_click("显示 > 播放 > 从头播放").text) is moving
     assert "没有达到目的" in macos.menu_click("编辑 > 撤销").text
+
+
+NEWS = f"{fc.NEWS}/n.mov"
+
+
+@pytest.mark.parametrize("code,titles", [
+    ("zh", "0 | 8 | 东京物价上涨3.1% — 日テレNEWS | 上方\n0 | 4 | 比去年同月上涨了3.1% | 下方"),
+    ("ja", "0 | 8 | TSMC株が最高値更新 — 第一财经 | 上方\n0 | 4 | 海外投資家は5日連続の買い越し | 下方\n4 | 4 | 東京物価上昇 | 下方"),
+    ("zh,ja", "0 | 8 | 俄军恢复轰炸 — FRANCE 24 | 上方\n0 | 4 | 停火结束后俄军恢复轰炸 停戦直後にロシア軍が爆撃再開 | 下方"),
+    ("ru", "0 | 4 | Цены на нефть выросли — DW | 上方"), ("el", "0 | 4 | Ισχυρός σεισμός στην Κρήτη | 下方"), ("de", "0 | 4 | Die Börse schließt höher | 下方")])
+def test_subtitle_languages(code, titles):
+    assert fc.subtitle_languages(code, "x", titles, NEWS) == code.split(",")
+
+
+@pytest.mark.parametrize("code,name,line,msg", [
+    ("ja", "x", "女股神本月狂扫逾6万股台积电 | 下方", "不是日语"), ("zh", "x", "全国的に大荒れの天気 | 下方", "不是中文"), ("zh", "x", "女股神本月狂掃逾6萬股台積電 | 下方", "简体"),
+    ("zh,ja", "x", "活动将持续到明年1月 | 下方", "同时写中文和日语"), ("zh,ja", "x", "本日の重要ニュース をお伝えします | 下方", "同时写"), ("ru", "x", "Ціни на нафту зросли | 下方", "不是俄语"),
+    ("ja", "x", "台積電目標價看漲 — 非凡財經新聞 | 上方", "不是日语"), ("", "x", "你好 | 下方", "没有写 subtitles"), ("zh", "中文财经简报（日语字幕）", "你好 | 下方", "改成一样的"), ("xx", "x", "你好 | 下方", "写得不对")])
+def test_wrong_subtitle_language(code, name, line, msg):
+    with pytest.raises(fc.Bad, match=msg):
+        fc.subtitle_languages(code, name, f"0 | 4 | {line}", NEWS)
+
+
+def test_translation_without_a_position_goes_below(media, monkeypatch):
+    d = media / fc.NEWS
+    d.mkdir()
+    (d / "n.mov").touch()
+    monkeypatch.setattr(fc, "probe", lambda p: fc.Media(p, "video", F(8), 988, 556, F(30), True))
+    what = fc.build("x", NEWS, "0 | 4 | 大雪持续 — NHK\n0 | 4 | 北陆仍有大雪", langs=["zh"])[1]
+    assert "NHK”（上方）" in what and "北陆仍有大雪”（下方）" in what
+
+
+def test_other_videos_need_no_language():
+    assert fc.subtitle_languages("", "旅行", "0 | 2 | Hello | 下方", "a.mp4") == []
+
+
+@pytest.mark.parametrize("codes,a,b", [
+    ("zh,ja", "圣诞停火一结束俄军就恢复了轰炸", "クリスマス停戦直後に ロシア軍が爆撃再開"), ("zh,ru", "俄军恢复轰炸乌克兰多座城市", "Россия возобновила удары по Украине"),
+    ("zh,fr", "圣诞节气温创下历史新高", "Record de chaleur le jour de Noël"), ("ja,de", "クリスマスの気温が過去最高", "Hitzerekord an Weihnachten in Europa"),
+    ("el,zh", "Ισχυρός σεισμός στην Κρήτη", "克里特岛发生强烈地震"), ("zh,en", "美联储维持利率不变", "Fed holds rates steady at year end")])
+def test_two_languages_break_between_them(media, codes, a, b):
+    xml, _ = fc.build("x", "a", f"0 | 2 | {a} {b} | 下方", langs=codes.split(","))
+    assert "".join(spine(xml)[0].find("title/text").itertext()) == f"{a}\n{b}"
+
+
+@pytest.mark.parametrize("text,code,ok", [
+    ("Năm 2026 nhiều biến động của các thị trường", "de", False), ("Süt ürünlerinde fiyat tartışması", "de", False), ("இந்தியாவை நோக்கி", "en", False),
+    ("Größere Städte schließen früher", "de", True), ("L’été à Noël : cœur brisé", "fr", True), ("データセンターの電力・人々", "ja", True), ("TOP 10 καιρού στην Ελλάδα ΰ", "el", True)])
+def test_letters(text, code, ok):
+    from tools import lang
+    assert lang.fits(text, code) is ok

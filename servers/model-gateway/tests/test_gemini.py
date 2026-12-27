@@ -159,6 +159,7 @@ def test_daily_limit(gw):
     r = ask(gw, "few")
     assert r.status_code == 429 and "2/2" in r.json()["error"]["message"] and len(seen) == 2
     assert gw.get("/v1/usage").json()["requests_today"] == {"b": "2/2"}
+    assert gw.get("/v1/usage").json()["requests_left"] == {"few": 0, "same": 0}
     assert ask(gw, "nokey").status_code == 503
 
 
