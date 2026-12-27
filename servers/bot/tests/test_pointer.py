@@ -30,6 +30,9 @@ def screen(monkeypatch):
     monkeypatch.setattr(pointer.verify, "spot", lambda img, x, y, t: s.right(x, y, t))
     monkeypatch.setattr(pointer.verify.gateway, "ask_image_sync", lambda *_, **__: '{"change": "按钮按下去了", "ok": true}')
     monkeypatch.setattr(pointer.verify, "line", lambda img, x, y, left=0: next((k.split("里的")[1] for k, v in s.found.items() if v == (x, y) and "里的" in k), ""))
+    monkeypatch.setattr(pointer, "covers", lambda img, t, x, y: s.covers)
+    monkeypatch.setattr(pointer.verify, "hits", lambda img, x, y, t: s.hits)
+    s.covers = s.hits = False
     s.right = lambda x, y, t: (True, t)
     pointer._plan.clear()
     return s
@@ -607,3 +610,47 @@ def test_open_apps(monkeypatch):
     monkeypatch.setattr(macos, "running", lambda: {"访达": macos.FINDER})
     monkeypatch.setattr(macos, "_windows", lambda: [])
     assert "没有开着的应用" in run("open_apps").text
+
+
+def test_quit_reports_whether_the_app_is_gone(screen, monkeypatch):
+    """应用名写了两遍也认；弹窗挡着退不掉时，提示先处理弹窗。"""
+    from tools import macos
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    apps = {"音乐": "/x/Music.app"}
+    monkeypatch.setattr(macos, "running", lambda: apps)
+    monkeypatch.setattr(macos, "_front", lambda p: True)
+    monkeypatch.setattr(macos.time, "monotonic", iter(range(0, 9999, 3)).__next__)
+    screen.found |= {"“应用菜单”菜单里的“退出”": (.05, .3)}
+    monkeypatch.setattr(pointer.verify, "line", lambda *a: "退出音乐")
+    assert "先处理对话框" in run("menu_click", approved=True, path="音乐 > 音乐 > 退出").text
+    monkeypatch.setattr(macos, "_gone", lambda p: True)
+    assert "应用已经退出" in run("menu_click", approved=True, path="音乐 > 退出").text
+
+
+def test_second_check_needs_both(screen):
+    """放大核对说不是（点在人脸、一个字上）：框和更大的画面都说对才点。"""
+    screen.right = lambda x, y, t: (False, "花蕊")
+    for screen.covers, screen.hits, want in ((True, True, True), (True, False, False), (False, True, False)):
+        assert ("还没有点击" in run("mouse_click", target="保存").text) is want
+    screen.covers = screen.hits = True
+    icon = pointer.Spot("x", .5, .5)
+    assert pointer._right(screen.img, icon, "小图标", "带斜线的喇叭") == (False, "花蕊")      # 容易认混的小图标只信放大核对
+
+
+def test_covers(monkeypatch):
+    from tools import locate
+    img = Image.new("RGB", (100, 100))
+    answer = lambda t: monkeypatch.setattr(locate.gateway, "ask_image_sync", lambda *a, **k: t)
+    answer('{"found": true, "box_2d": [100, 200, 300, 400]}')      # 横 0.1–0.3，纵 0.2–0.4
+    assert locate.covers(img, "x", .2, .39) and not locate.covers(img, "x", .39, .2)
+    for bad in ('{"found": false, "box_2d": [0, 0, 1000, 1000]}', "不知道"):
+        answer(bad)
+        assert not locate.covers(img, "x", .5, .5)
+
+
+def test_nth_item_is_not_an_ad():
+    from tools.looks import describe
+    for t in ("YouTube 搜索结果中第一个视频的缩略图", "搜索结果里的第一首歌曲"):
+        assert "不算" in describe(t) and describe(t) == describe(t, check=True)      # 两次说法相同，才会用框再核对一次
+    for t in ("第一个广告视频", "“保存”按钮", "第一个标签页"):
+        assert describe(t) == t
