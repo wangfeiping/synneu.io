@@ -133,7 +133,7 @@
 
 # TODO：用 Tailscale 远程访问（2026-12-24 规划）
 
-> 2026-12-27：Ubuntu 和 mini 都已各自安装，没有用下面的子网路由；服务端已支持 Tailscale 地址（用法见 README“用 Tailscale 在外面访问”）。待办：关闭两台的密钥过期、Ubuntu BIOS 来电自动开机、第 3 节的手机实测，通过后删除路由器放行规则。
+> 2026-12-27：Ubuntu 和 mini 都已各自安装，没有用下面的子网路由；服务端已支持 Tailscale 地址（用法见 README“用 Tailscale 在外面访问”）。待办：Ubuntu 来电自动开机（第 2 节）、第 3 节没勾选的几项。路由器放行规则已删。
 
 目标：路由器不开放任何端口，在外面也能远程登录 Ubuntu 和 Mac mini、使用 synneu。先于上面的中转机方案试用。
 
@@ -161,20 +161,20 @@
   sudo sysctl -p /etc/sysctl.d/99-tailscale.conf
   sudo tailscale up --advertise-routes=<Ubuntu 局域网 IP>/32,<mini 局域网 IP>/32
   ```
-- [ ] 管理后台（login.tailscale.com/admin/machines）中的 Ubuntu：批准上面两条路由（Edit route settings）；关闭密钥过期（Disable key expiry）。
+- [ ] 管理后台（login.tailscale.com/admin/machines）中的 Ubuntu：批准上面两条路由（Edit route settings）。
 - [ ] 手机和外出用的电脑安装客户端，登录同一个账号。Linux 电脑另外执行 `sudo tailscale set --accept-routes`。
 - [ ] 外出用的电脑：配置能登录 Ubuntu 和 mini 的 SSH 密钥，并先在家里连接一次，记下主机指纹。
-- [ ] 确认 Ubuntu 停电后能自动开机，且启动时不需要输硬盘密码：它是唯一的入口。
+- [ ] **Ubuntu 来电自动开机**：在 BIOS 里把 Restore on AC Power Loss（各主板叫法不同，也叫 AC Back、After Power Failure）设为 Power On。不设的话，停电恢复后它会一直关着，在外面没法开机。设好后关机、拔电再插上，确认能自己启动，中途不用输硬盘密码，且不登录桌面时 Tailscale 和 synneu 服务也能恢复。
 
 ## 3. 验证
 
 手机关掉 Wi-Fi，用流量连接；电脑用手机热点。
 
-- [ ] App 能登录、收发消息、打电话。
+- [x] App 能登录、收发消息、打电话。（2026-12-27 安卓手机经 Tailscale 连 Ubuntu，已通过）
 - [ ] 小米手机锁屏通话 30 分钟不断；记录延迟和耗电。
 - [ ] 电脑能 SSH 登录 Ubuntu 和 mini，能经 SSH 隧道使用屏幕共享。
 - [ ] Ubuntu 重启后，不登录桌面也能自动恢复连接。
-- [ ] 以上全部通过后，再删除路由器上 TCP 和 UDP 的 IPv6 放行规则，并从外部确认端口已关闭。
+- [x] 删除路由器上 TCP 和 UDP 的 IPv6 放行规则，并从外部确认端口已关闭（2026-12-27）。
 - [ ] 决定还要不要做中转机：给别人用，或不想开 VPN 时才需要。
 
 ## 4. 风险
