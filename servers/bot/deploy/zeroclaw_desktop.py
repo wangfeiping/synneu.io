@@ -26,6 +26,8 @@ ASK = ["desktop__mouse_click", "desktop__mouse_drag", "desktop__type_text", "des
 # 默认只保留最近 2 轮的工具记录，更早的换成 “[Tool exchange: … collapsed]”；小模型会照着输出这句话而不调用工具，
 # 所以保留全部（和 max_history_messages 的默认值 50 轮一样；总长度仍受 max_context_tokens 限制）
 KEEP_TURNS = 50
+# 默认一轮只能用 10 次工具，用满就停下来写总结，稍长的任务会做到一半；连续点不中时由 tools/pointer.py 提醒它停下
+MAX_STEPS = 30
 SKILLS = Path(__file__).resolve().parent / "zeroclaw_skills"
 BEGIN, END = "<!-- synneu:begin 由 deploy/zeroclaw_desktop.py 写入 -->", "<!-- synneu:end -->"
 
@@ -64,9 +66,11 @@ def update(text: str, agent: str, token: str) -> str:
         profile = "synneu"
         text = re.sub(rf"^(\[agents\.{re.escape(agent)}\][^\n]*\n)", rf'\1runtime_profile = "{profile}"\n', text, count=1, flags=re.M)
     if profile not in cfg.get("runtime_profiles", {}):
-        text = text.rstrip("\n") + f"\n\n[runtime_profiles.{profile}]\nkeep_tool_context_turns = {KEEP_TURNS}\n"
-    elif "keep_tool_context_turns" not in cfg["runtime_profiles"][profile]:
-        text = re.sub(rf"^(\[runtime_profiles\.{re.escape(profile)}\][^\n]*\n)", rf"\1keep_tool_context_turns = {KEEP_TURNS}\n", text, count=1, flags=re.M)
+        text = text.rstrip("\n") + f"\n\n[runtime_profiles.{profile}]\nkeep_tool_context_turns = {KEEP_TURNS}\nmax_tool_iterations = {MAX_STEPS}\n"
+    else:
+        for k, v in (("max_tool_iterations", MAX_STEPS), ("keep_tool_context_turns", KEEP_TURNS)):
+            if k not in cfg["runtime_profiles"][profile]:
+                text = re.sub(rf"^(\[runtime_profiles\.{re.escape(profile)}\][^\n]*\n)", rf"\g<1>{k} = {v}\n", text, count=1, flags=re.M)
     if not any(s.get("name") == "desktop" for s in cfg.get("mcp", {}).get("servers", [])):
         text = text.rstrip("\n") + (f'\n\n# 鼠标和截图：由文字 bot 提供（synneu bot/agents/desktop_mcp.py）\n[[mcp.servers]]\nname = "desktop"\ntransport = "http"\n'
                                     f'url = "http://127.0.0.1:{PORT}/mcp"\nheaders = {{ Authorization = "Bearer {token}" }}\n'
