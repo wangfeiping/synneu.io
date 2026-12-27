@@ -52,6 +52,15 @@ async def chat(messages: list[dict], tools: list[dict] | None = None, model: str
         return r.json()["choices"][0]["message"]
 
 
+def looks_left() -> int | None:
+    """今天还能识图几次；没有次数限制、或者查不到时是 None。"""
+    try:
+        r = httpx.get(f"{GATEWAY_URL}/usage", headers=HEADERS, timeout=5)
+        return r.json()["requests_left"].get(VISION_MODEL)
+    except (httpx.HTTPError, ValueError, KeyError, AttributeError):
+        return None
+
+
 def ask_image_sync(png: bytes | list[bytes], prompt: str, **params) -> str:
     """让视觉模型看图回答（同步，供工具线程调用）。"""
     if not VISION_MODEL:

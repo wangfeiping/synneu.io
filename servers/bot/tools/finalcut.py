@@ -20,6 +20,7 @@ from xml.sax.saxutils import quoteattr as q, escape
 from PIL import Image, ImageCms
 
 from core.settings import STATE_DIR
+from tools import lang
 from tools.common import run
 
 APP = "/Applications/Final Cut Pro Creator Studio.app"
@@ -259,8 +260,40 @@ def unused(name: str, library: Path | None = None) -> str:
     return out
 
 
-def build(name: str, clips: str, titles: str = "", transition: bool = False, music: str = "", library: Path = LIBRARY) -> tuple[str, str]:
-    """返回（FCPXML，给用户看的说明）。"""
+def subtitle_languages(text: str, name: str, titles: str, clips: str) -> list[str]:
+    """字幕用哪几种语言，并检查每一行；不对就说明哪一行、怎么改。新闻简报必须写明，其他视频不写就不检查。"""
+    parts = [p for p in re.split(r"[,，、+/\s]+", text) if p]
+    out = list(dict.fromkeys(lang.code(p) for p in parts))
+    if "" in out or len(out) > 2:
+        raise Bad(f"subtitles 写得不对：“{text}”。写语言代码，例如 zh；双字幕写 zh,ja")
+    rows = _fields(titles)
+    if not out:
+        if rows and NEWS in clips:
+            raise Bad("没有写 subtitles：写用户要的字幕语言，例如 zh；双字幕写 zh,ja。titles 每一行都要用这种语言")
+        return []
+    if m := re.search(r"[（(]([^（）()]*)字幕[）)]", name):
+        said = [k for k, v in lang.NAMES.items() if v in m[1] or v[:-1] + "文" in m[1]] or ({"zh", "ja"} if "中日" in m[1] else [])
+        if said and set(said) != set(out):
+            raise Bad(f"项目名称写的是“{m[1]}字幕”，subtitles 却是 {text}。按用户的要求改成一样的")
+    names, wrong = [lang.NAMES[c] for c in out], []
+    for fs in rows:
+        if len(fs) < 3:
+            continue                                   # 格式不对，由 build 说明
+        body = re.split(r"\s+[—–-]+\s+", fs[2])[0]       # 后面是媒体名称，可以是原文
+        if len(out) == 2 and not (len(fs) > 3 and "上" in fs[3]):
+            if not lang.split(fs[2], out):
+                wrong.append(f"“{fs[2]}”要同时写{names[0]}和{names[1]}，中间一个空格")
+        elif not lang.fits(body, out[0]):
+            wrong.append(f"“{fs[2]}”不是{names[0]}")
+        elif out[0] == "zh" and not lang.simplified(body):
+            wrong.append(f"“{fs[2]}”要用简体字")
+    if wrong:
+        raise Bad("字幕的语言不对：\n" + "\n".join(wrong) + f"\n把这些行改成{'和'.join(names)}，其他参数不变，再调用一次 make_video")
+    return out
+
+
+def build(name: str, clips: str, titles: str = "", transition: bool = False, music: str = "", library: Path = LIBRARY, langs: list[str] = ()) -> tuple[str, str]:
+    """langs：字幕的语言；两种时在两种语言之间分行。返回（FCPXML，给用户看的说明）。"""
     todo: list[tuple[Media, F | None, F | None]] = []
     for fs in _fields(clips):
         p = find(fs[0])
@@ -341,9 +374,15 @@ def build(name: str, clips: str, titles: str = "", transition: bool = False, mus
         d = min(d, total - t)
         c = next(c for c in line if c.offset <= t < c.offset + c.duration)
         news = c.media.path.parent.name == NEWS
-        high = high or len(fs) < 4 and news      # 新闻画面中间是主体，下面常有自带的字幕
+        if langs and len(fs) < 4 and not re.search(r"\s[—–-]+\s", text):
+            low = True                                 # 翻译忘了写“下方”：不能和标题叠在一起
+        high = high or len(fs) < 4 and news and not low      # 新闻画面中间是主体，下面常有自带的字幕
         big = round(1080 * (.06 if low or high else .1) * min(1, size[0] / size[1] / 1.2))   # 字号和位置都按画面高 1080 算，Final Cut 自己缩放
-        shown, small = fit(text, 1080 * size[0] / size[1] * .9 / big)
+        room = 1080 * size[0] / size[1] * .9 / big
+        if len(langs) == 2 and not high and (two := lang.split(text, langs)):
+            shown, small = "\n".join(two), min(1, room / max(map(_wide, two)))
+        else:
+            shown, small = fit(text, room)
         big = round(big * small)
         up = big * 1.2 * shown.count("\n")             # 两行时整体上移一行，不然第二行会出画面
         pos = f'<param name="Position" key="9999/999166631/999166633/1/100/101" value="0 {round(1080 * .41 if high else up - 1080 * (.28 if news else .39))}"/>' if low or high else ""

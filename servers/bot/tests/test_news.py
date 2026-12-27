@@ -99,7 +99,10 @@ def page(monkeypatch, tmp_path):
     monkeypatch.setattr(finalcut, "probe", lambda p: finalcut.Media(p, "video", 8, 988, 556, 30, True))
     state["ok"] = [(True, True)]
     monkeypatch.setattr(news, "recorded", lambda p: state["ok"].pop(0) if len(state["ok"]) > 1 else state["ok"][0])
-    monkeypatch.setattr(news, "words", lambda p: "Stocks rose")
+    state["words"] = ("Stocks rose", "en", False)
+    monkeypatch.setattr(news, "words", lambda p, title="": state["words"])
+    monkeypatch.setattr(news, "FOUND", {})
+    monkeypatch.setattr(news, "SPOKE", {})
     state["acts"], state["dir"] = acts, tmp_path
     return state
 
@@ -187,12 +190,12 @@ def test_words(monkeypatch, tmp_path):
             f.mux(v.encode(av.VideoFrame.from_image(Image.new("RGB", (320, 180)))))
         f.mux(v.encode())
     asked = []
-    monkeypatch.setattr(news.gateway, "ask_image_sync", lambda pngs, q, **k: asked.append((len(pngs), q)) or '{"words": "The  Dow up"}')
+    monkeypatch.setattr(news.gateway, "ask_image_sync", lambda pngs, q, **k: asked.append((len(pngs), q)) or '{"words": "The  Dow up", "language": "en", "ad": true}')
     assert news._heard(mov) == ""                                # 没有录声音
-    assert news.words(mov) == "The Dow up" and asked[0][0] == 3 and "没有听出来" in asked[0][1]
+    assert news.words(mov) == ("The Dow up", "en", True) and asked[0][0] == 3 and "没有听出来" in asked[0][1]
     monkeypatch.setattr(news, "_heard", lambda p: "THE DOEW UP")
     monkeypatch.setattr(news.gateway, "ask_image_sync", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
-    assert news.words(mov) == "THE DOEW UP"                      # 视觉模型不能用时退回听写
+    assert news.words(mov) == ("THE DOEW UP", "", False)                      # 视觉模型不能用时退回听写
 
 
 def tiktok_page(name, *ats):
@@ -241,3 +244,81 @@ def test_tiktok_is_unmuted_and_cropped(page, monkeypatch):
     page["acts"].clear()
     news.capture("https://www.tiktok.com/@bbcnews/video/1", "x", sound=False)
     assert [a[0] for a in page["acts"]] == ["open", "screencapture", "click"]
+
+
+def test_find_drops_translated_titles(monkeypatch):
+    """YouTube 把英文视频的标题翻译成法文显示：和原标题对比就看得出来。"""
+    data = {"a": [video("1", "Inquiétude mondiale", "Fox News", "3:00"), video("2", "L\u2019info du jour", "euronews (en français)", "4:00")]}
+    monkeypatch.setattr(news, "FOUND", {})
+    monkeypatch.setattr(news, "_get", lambda url, lang: f"<script>var ytInitialData = {json.dumps(data)};</script>" if "results" in url else
+                        json.dumps({"title": "Global concern" if "%3D1" in url else "L'info du jour"}) if "oembed" in url else "")
+    out = news.find("actualités monde", "fr")
+    assert "info du jour" in out and "Fox News" not in out and "1 个视频不是法语" in out and [v[0] for v in news.FOUND.values()] == ["fr"]
+
+
+@pytest.mark.parametrize("lang,topic", [("zh", "business news"), ("ja", "weather forecast"), ("ru", "world news"), ("el", "world news")])
+def test_find_needs_a_topic_in_that_language(lang, topic):
+    with pytest.raises(news.Bad, match="topic 要用"):
+        news.find(topic, lang)
+
+
+@pytest.mark.parametrize("words,language,msg", [
+    (("Toy brands", "en", False), "zh", "原声不是中文，是英语"), (("Ucraina, dove", "it", False), "fr", "是意大利语"),
+    (("新種の蚕で挑む", "ja", True), "ja", "广告"), (("Toy brands", "", False), "zh", "原声不是中文")])
+def test_capture_rejects_other_languages_and_ads(page, words, language, msg):
+    page["looks"], page["words"] = [V], words
+    with pytest.raises(news.Bad, match=msg):
+        news.capture("https://youtu.be/1", "x", language=language)
+    assert not list(page["dir"].iterdir())
+
+
+def test_capture_checks_the_language_that_was_searched(page):
+    page["looks"] = [V]
+    news.FOUND["https://youtu.be/1"] = ("ja", "天気")
+    with pytest.raises(news.Bad, match="原声不是日语"):
+        news.capture("https://youtu.be/1", "x")
+    news.capture("https://youtu.be/2", "x")                      # 用户指定的网址，没有说语言：不检查
+    with pytest.raises(news.Bad, match="用户要的是中文新闻"):
+        news.check_clips("12月27日中文财经简报（日语字幕）", f"简报素材/{next(iter(news.SPOKE))}")
+    news.check_clips("12月27日英文财经简报（日语字幕）", f"简报素材/{next(iter(news.SPOKE))}")
+
+
+def test_capture_rejects_the_small_player_and_silence(page, monkeypatch):
+    from tools import finalcut
+    page["looks"], page["ok"] = [V], [(True, False)]
+    with pytest.raises(news.Bad, match="没有录到声音"):
+        news.capture("https://youtu.be/1", "x", language="en")
+    monkeypatch.setattr(finalcut, "probe", lambda p: finalcut.Media(p, "video", 8, 420, 232, 30, True))
+    with pytest.raises(news.Bad, match="小窗口"):
+        news.capture("https://youtu.be/1", "x")
+    assert not list(page["dir"].iterdir())
+
+
+def test_page_is_closed_after_any_failure(page, monkeypatch):
+    """识图次数用完等错误：打开的网页也要关掉，不然会一直播放。"""
+    from tools import macos
+    closed = []
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    monkeypatch.setattr(macos.pointer, "menu", lambda items, done: closed.append(items))
+    monkeypatch.setattr(news, "look", lambda img: (_ for _ in ()).throw(RuntimeError("今天的次数已用完")))
+    assert "次数已用完" in macos.capture_news("https://youtu.be/1", "x").text and closed == [["文件", "关闭标签页"]]
+    assert "不能打开" in macos.capture_news("http://127.0.0.1", "x").text
+    assert "次数已用完" in macos.capture_news("当前页面", "x").text and len(closed) == 1      # 用户自己打开的页面不关
+
+
+def test_page_is_not_opened_without_enough_looks(page, monkeypatch):
+    from core import gateway
+    monkeypatch.setattr(gateway, "looks_left", lambda: news.LOOKS - 1)
+    news.OPENED = False
+    with pytest.raises(news.Bad, match="没有打开网页"):
+        news.capture("https://youtu.be/1", "x")
+    assert news.OPENED is False
+
+
+def test_looks_left(monkeypatch):
+    from types import SimpleNamespace as NS
+    from core import gateway
+    monkeypatch.setattr(gateway, "VISION_MODEL", "vision")
+    for body, want in (({"requests_left": {"vision": 7}}, 7), ({"requests_left": {}}, None), ({"client": "mac"}, None)):
+        monkeypatch.setattr(gateway.httpx, "get", lambda *a, **k: NS(json=lambda: body))
+        assert gateway.looks_left() == want

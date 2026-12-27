@@ -424,7 +424,7 @@ def list_media(folder: str = "") -> ToolResult:
 
 @tool("找最近一天的新闻视频（YouTube）和报道，返回标题、来源、时间、简介、网址。做新闻简报时先调用它。", optional=("language", "source"),
       topic={"type": "string", "description": "主题，用新闻的语言写，例如英文财经写 business news"},
-      language={"type": "string", "description": "语言代码，默认 en；中文 zh，日语 ja"},
+      language={"type": "string", "description": "视频里说话的语言，不是字幕的语言。默认 en；中文 zh，日语 ja，法语 fr，俄语 ru，德语 de，希腊语 el"},
       source={"type": "string", "description": "用户说用 TikTok 时写 tiktok；指定了 TikTok 账号写 @账号。不写是 YouTube 和新闻网站"})
 def find_news(topic: str, language: str = "en", source: str = "") -> ToolResult:
     from tools import news
@@ -434,44 +434,49 @@ def find_news(topic: str, language: str = "en", source: str = "") -> ToolResult:
         return ToolResult(f"没有找到：{e}")
 
 
-@tool("在浏览器里打开一条新闻，取一份素材：页面上有视频就等广告过去再录一段（带声音），没有视频就截图。返回文件名（直接写进 make_video 的 clips）和里面说的原话（用来写中文字幕）。一次只取一条，约半分钟到一分钟。",
-      optional=("seconds", "start", "sound"), show=lambda a: f"录制或截图：{a.get('name', '')} {a.get('url', '')}",
+@tool("在浏览器里打开一条新闻，取一份素材：页面上有视频就等广告过去再录一段（带声音），没有视频就截图。返回文件名（直接写进 make_video 的 clips）和里面说的原话（用来写字幕）。一次只取一条，约半分钟到一分钟。",
+      optional=("seconds", "start", "sound", "language"), show=lambda a: f"录制或截图：{a.get('name', '')} {a.get('url', '')}",
       url={"type": "string", "description": "网址，照抄 find_news 的结果，或用户指定的；已经在浏览器里打开了就写 当前页面"}, name={"type": "string", "description": "简短的文件名，例如 cnbc-market-open"},
       seconds={"type": "integer", "description": "录几秒，3–20，默认 8"}, start={"type": "integer", "description": "先放几秒再录，用来跳过片头，0–30"},
-      sound={"type": "boolean", "description": "默认 true 连声音一起录；false 只录画面"})
-def capture_news(url: str, name: str, seconds: int = 8, start: int = 0, sound: bool = True) -> ToolResult:
+      sound={"type": "boolean", "description": "默认 true 连声音一起录；false 只录画面"},
+      language={"type": "string", "description": "用户要的新闻语言，写代码，例如 zh、ja、fr。原声不是这种语言就不要"})
+def capture_news(url: str, name: str, seconds: int = 8, start: int = 0, sound: bool = True, language: str = "") -> ToolResult:
     from tools import news
     if r := _mac_only():
         return r
     with pointer._lock:
         try:
-            return ToolResult(news.capture(url, name, seconds, start, sound is not False))
-        except news.Stuck as e:
-            why = e
+            return ToolResult(news.capture(url, name, seconds, start, sound is not False, language))
         except (news.Bad, finalcut.Bad, OSError, RuntimeError) as e:
-            return ToolResult(f"没有取到素材：{e}")
+            why = e
+            if not (news.OPENED or isinstance(e, news.Stuck)):
+                return ToolResult(f"没有取到素材：{e}")
     pointer.menu(["文件", "关闭标签页"], "已关闭")
     return ToolResult(f"没有取到素材：{why}")
 
 
 @tool("用 Final Cut Pro 做一个视频项目：一次写好片段、字幕、转场、配乐，自动排好时间线。做完会在时间线里打开。每次都新建一个项目，不改原文件；要改内容就写全所有参数再调用一次。",
-      risk=CONFIRM, optional=("titles", "transition", "music"),
+      risk=CONFIRM, optional=("titles", "subtitles", "transition", "music"),
       show=lambda a: f"在 Final Cut Pro 里新建项目“{a.get('name', '')}”，片段：\n{str(a.get('clips', ''))[:300]}",
       name={"type": "string", "description": "项目名称"},
       clips={"type": "string", "description": "按顺序，每行一个：文件 | 从第几秒 | 到第几秒。用整段就只写文件；写文件夹表示里面全部。照片写：文件 | 显示几秒"},
       titles={"type": "string", "description": "字幕，每行一条：从第几秒 | 显示几秒 | 文字。放在画面底部就在最后加 | 下方，放在顶部加 | 上方"},
+      subtitles={"type": "string", "description": "字幕的语言代码，用户要什么就写什么，例如 zh 或 ja；双字幕写两种，例如 zh,ja。做新闻简报必须写，会逐行检查"},
       transition={"type": "boolean", "description": "片段之间要不要 1 秒的淡入淡出转场"},
       music={"type": "string", "description": "配乐的音频文件"})
-def make_video(name: str, clips: str, titles: str = "", transition: bool = False, music: str = "") -> ToolResult:
+def make_video(name: str, clips: str, titles: str = "", transition: bool = False, music: str = "", subtitles: str = "") -> ToolResult:
     if r := _mac_only():
         return r
     if not finalcut.installed():
         return ToolResult("没有做：这台 Mac 没有安装 Final Cut Pro")
+    from tools import news
     try:
+        news.check_clips(name, clips)
+        langs = finalcut.subtitle_languages(subtitles, name, titles, clips)
         name = finalcut.unused(name)
-        xml, what = finalcut.build(name, clips, titles, transition, music)
+        xml, what = finalcut.build(name, clips, titles, transition, music, langs=langs)
         path = finalcut.save(name, xml)
-    except (finalcut.Bad, OSError) as e:
+    except (finalcut.Bad, news.Bad, OSError) as e:
         return ToolResult(f"没有做：{e}")
     if err := finalcut.check(path):
         log.error("fcpxml %s: %s", path, err)
