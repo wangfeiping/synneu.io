@@ -59,6 +59,8 @@ backend: Backend | None = None
 _plan: list[Spot] = []                   # 最近一次定位的结果：点击是一个位置，拖动是起点和终点
 _planned_at = 0.0
 _tried: deque[tuple[str, float]] = deque(maxlen=8)   # 最近用鼠标点过的东西
+_missed: list[float] = []                # 连续没点中的时间；点中了就清空
+MISSES, MISS_TTL = 3, 180
 _resizing: list[tuple[str, str]] = []    # 正在调整大小的格子：接着说“再宽一点”时不用重复
 direct_select: Callable[[tuple[str, str], tuple[str, str]], ToolResult | None] | None = None   # 不用鼠标直接选中一片格子（macos.py），做不到返回 None
 ROW = .0222                              # 菜单里一行的高度（占屏幕高度）
@@ -137,6 +139,18 @@ def _right(img: Image.Image, s: Spot, look: str, seen: str) -> tuple[bool, str]:
 
 
 def _aim(targets: list[str], then: str, note: str = "", confirm: bool = False) -> ToolResult:
+    """定位；连续几次找不到时，让模型停下来问用户，不要一直换说法试。"""
+    r = _locate_all(targets, then, note, confirm)
+    if _plan:
+        return r
+    now = time.monotonic()
+    _missed[:] = [t for t in _missed if now - t < MISS_TTL] + [now]
+    if len(_missed) >= MISSES:
+        r.text += f"\n已经连续 {len(_missed)} 次没有找对位置。不要再换说法试了：告诉用户想点的是什么、为什么点不到，问用户怎么办。"
+    return r
+
+
+def _locate_all(targets: list[str], then: str, note: str, confirm: bool) -> ToolResult:
     """找到各个位置，把鼠标移到第一个上，返回标出位置的截图。"""
     global _planned_at
     _plan.clear()
@@ -182,6 +196,7 @@ def _aim(targets: list[str], then: str, note: str = "", confirm: bool = False) -
         s.around = _around(img, s)
     _plan.extend(spots)
     _planned_at = time.monotonic()
+    _missed.clear()
     return ToolResult(f"{note}鼠标已移到“{spots[0].target}”，标出位置的截图已发给用户。只移动了鼠标，还没有点击。{then}",
                       image_png=_mark(img, spots), confirm_next=confirm)
 

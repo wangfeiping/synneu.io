@@ -530,7 +530,8 @@ def menu_click(path: str) -> ToolResult:
     r = pointer.menu(items, done)
     if app and items[-1].startswith("退出") and r.text.startswith("已点"):      # 直接查，比看画面准
         r.text = f"{done}。" + ("应用已经退出。" if _gone(app) else
-                                "应用还没有退出：多半有对话框挡着（欢迎页、要不要保存等）。用 screenshot(describe=true) 看看，先处理对话框，不要重复点退出，也不要说已经完成。")
+                                "应用还没有退出：多半有对话框挡着（欢迎页、要不要保存等）。用 screenshot(describe=true) 看看。"
+                                "欢迎页、新功能介绍可以关掉再退出；要不要保存、要不要允许权限（位置、通知、麦克风、控制其他应用等），停下来问用户，不要自己选。不要重复点退出，也不要说已经完成。")
     if items[-1] in ("从头播放", "播放") and r.text.startswith("已点") and _moving():      # 播放时画面一直在变，看前后两张图容易误判成没有生效，再点一次就暂停了
         r.text = f"{done}。看画面确认：正在播放。播放这一步已经完成：不要再调用任何工具（再点会暂停），直接告诉用户结果。"
     return r

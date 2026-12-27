@@ -122,7 +122,7 @@ def test_zeroclaw_config():
     assert zd.update(new, "mac", "tok") == new                 # 重复运行不再改动
     assert c["runtime_profiles"][c["agents"]["mac"]["runtime_profile"]]["keep_tool_context_turns"] == zd.KEEP_TURNS
     has = CONFIG.replace('model_provider', 'runtime_profile = "r"\nmodel_provider') + "\n[runtime_profiles.r]\nmax_context_tokens = 9\n"
-    assert tomllib.loads(zd.update(has, "mac", "t"))["runtime_profiles"] == {"r": {"keep_tool_context_turns": zd.KEEP_TURNS, "max_context_tokens": 9}}
+    assert tomllib.loads(zd.update(has, "mac", "t"))["runtime_profiles"] == {"r": {"keep_tool_context_turns": zd.KEEP_TURNS, "max_tool_iterations": zd.MAX_STEPS, "max_context_tokens": 9}}
     own = CONFIG.replace("# 说明", 'auto_approve = [\n  "shell",\n  "desktop__mouse_click"\n]\nalways_ask = ["file_write"]')
     r = tomllib.loads(zd.update(own, "mac", "t"))["risk_profiles"]["supervised"]
     assert r["auto_approve"] == ["shell", *zd.AUTO] and r["always_ask"] == ["file_write", *zd.ASK]
@@ -638,7 +638,7 @@ def test_quit_reports_whether_the_app_is_gone(screen, monkeypatch):
     monkeypatch.setattr(macos.time, "monotonic", iter(range(0, 9999, 3)).__next__)
     screen.found |= {"“应用菜单”菜单里的“退出”": (.05, .3)}
     monkeypatch.setattr(pointer.verify, "line", lambda *a: "退出音乐")
-    assert "先处理对话框" in run("menu_click", approved=True, path="音乐 > 音乐 > 退出").text
+    assert "停下来问用户" in run("menu_click", approved=True, path="音乐 > 音乐 > 退出").text
     monkeypatch.setattr(macos, "_gone", lambda p: True)
     assert "应用已经退出" in run("menu_click", approved=True, path="音乐 > 退出").text
 
@@ -670,3 +670,11 @@ def test_nth_item_is_not_an_ad():
         assert "不算" in describe(t) and describe(t) == describe(t, check=True)      # 两次说法相同，才会用框再核对一次
     for t in ("第一个广告视频", "“保存”按钮", "第一个标签页"):
         assert describe(t) == t
+
+
+def test_stops_after_repeated_misses(screen):
+    pointer._missed.clear()
+    texts = [run("mouse_click", target=f"没有的东西{i}").text for i in range(3)]
+    assert ["问用户怎么办" in t for t in texts] == [False, False, True]
+    run("mouse_click", target="保存")                          # 找到了就重新数
+    assert "问用户怎么办" not in run("mouse_click", target="没有的东西").text
