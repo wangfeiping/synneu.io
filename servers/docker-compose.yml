@@ -206,13 +206,14 @@ services:
     restart: unless-stopped
     devices: [/dev/dri]
     group_add: ["${VIDEO_GID:-44}", "${RENDER_GID:-992}"]   # 宿主机的 video、render 组号
+    # cache-ram：@mac 的一段对话约占 1.4 GB，每次点击还要识图几次；太小时对话会被挤掉，下一步要重读 3 万 token（约 30 秒）
     command: >-
       --model /models/APUS-Reflex4-Q4_K_M.gguf
       --mmproj /models/mmproj-Reflex4-F16.gguf
       --alias reflex4
       --host 0.0.0.0 --port 8092
       --gpu-layers 999
-      --ctx-size 65536 --parallel 2 --cache-ram 2048
+      --ctx-size 65536 --parallel 2 --cache-ram 8192
       --reasoning off
     volumes:
       - ./data/models/reflex4:/models:ro
