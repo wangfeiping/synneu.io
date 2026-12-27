@@ -16,6 +16,7 @@ import re
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable
 
@@ -23,7 +24,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 from core.settings import CONFIRM_MODE
 from tools.common import CONFIRM, SAFE, ToolResult, tool
-from tools.locate import locate
+from tools.locate import covers, locate
 from tools.looks import cell, cells_in, describe
 from tools import cells, verify
 
@@ -125,6 +126,16 @@ def _unselect(s: Spot) -> None:
         time.sleep(.6)
 
 
+def _right(img: Image.Image, s: Spot, look: str, seen: str) -> tuple[bool, str]:
+    """要点的位置对不对：(对不对, 那里是什么)。放大核对没通过时，框出的范围和更大的画面都说对，才算对（reflex4 实测误拒 11/18 → 3/18，没有多放错）。"""
+    ok, inside = verify.spot(img, s.x, s.y, seen)
+    if ok or seen != look:                # 写了专门核对说法的小图标容易认混，只信放大核对
+        return ok, inside
+    with ThreadPoolExecutor(2) as ex:
+        a, b = ex.submit(covers, img, look, s.x, s.y), ex.submit(verify.hits, img, s.x, s.y, look)
+        return a.result() and b.result(), inside
+
+
 def _aim(targets: list[str], then: str, note: str = "", confirm: bool = False) -> ToolResult:
     """找到各个位置，把鼠标移到第一个上，返回标出位置的截图。"""
     global _planned_at
@@ -157,10 +168,10 @@ def _aim(targets: list[str], then: str, note: str = "", confirm: bool = False) -
         if cell(s.target):
             continue                      # 找的时候已经核对过列标和行号
         look, seen = describe(s.target), describe(s.target, check=True)
-        ok, inside = verify.spot(img, s.x, s.y, seen)
+        ok, inside = _right(img, s, look, seen)
         if not ok and (p := locate(img, look, f"注意：y={s.y * 1000:.0f}、x={s.x * 1000:.0f} 处是“{inside}”，不是它。")):
             s.x, s.y = p
-            ok, inside = verify.spot(img, s.x, s.y, seen)
+            ok, inside = _right(img, s, look, seen)
         if not ok:
             return ToolResult(f"{note}没有点击。看画面确认：找到的位置是“{inside}”，不是“{s.target}”。请换个更具体的说法，"
                               "或者用 screenshot(describe=true) 看看屏幕上有什么。", image_png=_mark(img, [s]))

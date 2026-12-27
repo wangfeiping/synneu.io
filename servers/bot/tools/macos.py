@@ -515,20 +515,34 @@ def menu_click(path: str) -> ToolResult:
         return ToolResult("没有点击：path 至少要两级，例如“文件 > 保存…”")
     if r := _mac_only():
         return r
-    done = f"已点菜单“{' > '.join(items)}”"
+    done, app = f"已点菜单“{' > '.join(items)}”", None
     if items[0] not in MENUS:
         _ensure_display()
         apps = running()
         if app := _which(items[0], apps):
             if not _front(app):
                 return ToolResult(f"没有点击：“{items[0]}”没能切到最前面，可能有对话框挡着。用 screenshot(describe=true) 看看。")
+            if len(items) > 2 and _which(items[1], {n: p for n, p in apps.items() if p == app}):
+                del items[1]                       # “音乐 > 音乐 > 退出”：第二个是应用菜单自己的名称
             items = items[1:] if len(items) > 2 and items[1] in MENUS else [pointer.APP_MENU, *items[1:]]
         elif items[1].startswith("退出"):       # 不能去点最前面那个应用的菜单
             return ToolResult(f"没有点击：“{items[0]}”没有开着，或者名称对不上。开着的有：{'、'.join(apps)}")
     r = pointer.menu(items, done)
+    if app and items[-1].startswith("退出") and r.text.startswith("已点"):      # 直接查，比看画面准
+        r.text = f"{done}。" + ("应用已经退出。" if _gone(app) else
+                                "应用还没有退出：多半有对话框挡着（欢迎页、要不要保存等）。用 screenshot(describe=true) 看看，先处理对话框，不要重复点退出，也不要说已经完成。")
     if items[-1] in ("从头播放", "播放") and r.text.startswith("已点") and _moving():      # 播放时画面一直在变，看前后两张图容易误判成没有生效，再点一次就暂停了
         r.text = f"{done}。看画面确认：正在播放。播放这一步已经完成：不要再调用任何工具（再点会暂停），直接告诉用户结果。"
     return r
+
+
+def _gone(path: str, wait: float = 4) -> bool:
+    end = time.monotonic() + wait
+    while path in running().values():
+        if time.monotonic() > end:
+            return False
+        time.sleep(.5)
+    return True
 
 
 def _moving() -> bool:

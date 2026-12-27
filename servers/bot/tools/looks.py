@@ -40,6 +40,10 @@ def cells_in(text: str) -> list[tuple[str, str]]:
     return [(c.upper(), r) for c, r in re.findall(r"(?<![A-Za-z])([A-Za-z]{1,2})\s*(\d{1,3})(?!\d)", text)]
 
 
+# 列表里的第几个：搜索结果最前面常是广告，不说清楚就会点开广告
+NTH = re.compile(r"第[一二三四五六七八九十\d]+(个|首|条|部).*(视频|歌|音乐|播放列表|结果|链接|缩略图)|(视频|歌|音乐|播放列表|结果|链接).*第[一二三四五六七八九十\d]+(个|首|条|部)")
+
+
 def describe(target: str, check: bool = False) -> str:
     """看图时用的说法：认得的图标换成或补上外观。check：点击前核对用。"""
     for where, name, look in LOOKS:
@@ -51,4 +55,6 @@ def describe(target: str, check: bool = False) -> str:
                 t = time.localtime()
                 return find[1:].format(date=f"{t.tm_mon}月{t.tm_mday}日")
             return f"{target}（{find}）"
+    if NTH.search(target) and not re.search("广告|赞助", target):
+        return f"{target}（标着“广告”“赞助商广告”的不算，要后面不是广告的那个）"
     return target
