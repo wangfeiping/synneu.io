@@ -53,11 +53,39 @@ class _ZoomableScreenState extends State<_ZoomableScreen> {
       );
 }
 
+/// “电脑声音”开关；对方不支持时不显示
+class _SoundButton extends StatelessWidget {
+  final VoiceCallService call;
+  const _SoundButton(this.call);
+
+  @override
+  Widget build(BuildContext context) => call.soundAvailable
+      ? IconButton.filledTonal(
+          icon: Icon(call.soundBusy
+              ? Icons.hourglass_top
+              : call.soundOn
+                  ? Icons.volume_up
+                  : Icons.volume_off),
+          tooltip: call.soundOn ? '关闭电脑声音' : '打开电脑声音',
+          onPressed: call.soundBusy
+              ? null
+              : () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  final on = !call.soundOn;
+                  final err = await call.setSound(on);
+                  final text = err ?? (on ? '已打开电脑声音。外放时建议把麦克风静音，免得 AI 把视频里的话当成你说的' : '已关闭电脑声音');
+                  messenger.showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 4)));
+                },
+        )
+      : const SizedBox.shrink();
+}
+
 /// 通话页上方的画面窗口
 class ScreenPanel extends StatelessWidget {
   final VideoTrack track;
+  final VoiceCallService call;
   final VoidCallback onFullScreen;
-  const ScreenPanel({super.key, required this.track, required this.onFullScreen});
+  const ScreenPanel({super.key, required this.track, required this.call, required this.onFullScreen});
 
   @override
   Widget build(BuildContext context) => AspectRatio(
@@ -69,11 +97,14 @@ class ScreenPanel extends StatelessWidget {
             Positioned(
               right: 4,
               bottom: 4,
-              child: IconButton.filledTonal(
-                icon: const Icon(Icons.fullscreen),
-                tooltip: '全屏',
-                onPressed: onFullScreen,
-              ),
+              child: Row(children: [
+                _SoundButton(call),
+                IconButton.filledTonal(
+                  icon: const Icon(Icons.fullscreen),
+                  tooltip: '全屏',
+                  onPressed: onFullScreen,
+                ),
+              ]),
             ),
           ]),
         ),
@@ -119,6 +150,7 @@ class _FullScreenViewState extends State<FullScreenView> {
               right: 12,
               top: 12,
               child: Row(children: [
+                _SoundButton(widget.call),
                 IconButton.filledTonal(
                   icon: Icon(widget.call.muted ? Icons.mic_off : Icons.mic),
                   tooltip: widget.call.muted ? '取消静音' : '静音',
