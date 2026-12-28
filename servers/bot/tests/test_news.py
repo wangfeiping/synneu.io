@@ -220,8 +220,24 @@ def test_tiktok_sources(monkeypatch):
     asked.clear()
     news.find("news", "ja", "@nhk")
     assert asked == ["nhk"]
-    with pytest.raises(news.Bad, match="账号"):
-        news.find("news", "ja", "tiktok")
+    with pytest.raises(news.Bad, match="没有法语的.*不要自己换成 YouTube"):      # 没有内置的语言：问用户，不猜账号、不换网站
+        news.find("actualités", "fr", "tiktok")
+    with pytest.raises(news.Bad, match="不要自己换成 YouTube"):
+        news.find("天気予報", "ja", "@cnn")
+
+
+def test_tiktok_japanese(monkeypatch):
+    now, asked = news.time.time(), []
+    def get(url, lang):
+        asked.append(url.rsplit("@", 1)[1])
+        return tiktok_page(asked[-1], now - 60).replace("tbsnewsdig\\n 0", "北陸で大雪のおそれ").replace("weathernewslive\\n 0", "今日の天気")
+    monkeypatch.setattr(news, "_get", get)
+    out = news.find("天気予報", "ja", "tiktok")
+    assert asked == [news.TIKTOK_JA_WEATHER, *news.TIKTOK_JA]
+    assert "/@weathernewslive/" in out and "大雪のおそれ" in out and "/@ntv.news/" not in out and "youtube" not in out.lower()
+    asked.clear()
+    out = news.find("ニュース", "ja", "tiktok")
+    assert asked == news.TIKTOK_JA and "/@ntv.news/" in out and "没有按主题筛选" in out
 
 
 def test_tiktok_ratio(monkeypatch):
