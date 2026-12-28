@@ -104,7 +104,7 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 | 没有物理显示器（拔线、关电源、切换输入，持续 6 秒以上） | 创建一个 1920×1080 的虚拟显示器作为主显示器，应用照常打开、截图照常可用；可以用 macOS“屏幕共享”远程看它 |
 | 同时有物理和其他虚拟显示器（如屏幕共享） | 仍以物理显示器为主显示器；`open_app` / `open_url` 打开后把跑到其他屏幕上的窗口挪回目标显示器（需要“辅助功能”权限） |
 
-- 区分方法：物理显示器有 EDID（厂商号非 0）并报告实际尺寸；虚拟显示器尺寸为 0。
+- 区分方法：物理显示器有 EDID（厂商号非 0）并报告实际尺寸；虚拟显示器尺寸为 0。例外：没接显示器时 macOS 自己生成的虚拟屏幕也报告尺寸，按厂商号 / 型号（`unkn` / `virt`）识别为虚拟。
 - `screenshot` 只截主显示器；`system_status` 会列出显示器及目标。
 - 查看：`.venv/bin/python -m tools.display status`；日志 `~/Library/Logs/synneu/io.synneu.macbot.display.log`。
 - 不想要虚拟显示器：`.env` 里设 `VIRTUAL_DISPLAY=off`；分辨率用 `VIRTUAL_DISPLAY_SIZE=2560x1440` 修改。
