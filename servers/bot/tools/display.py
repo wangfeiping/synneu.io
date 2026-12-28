@@ -31,6 +31,8 @@ STATE_FILE = STATE_DIR / "display.json"
 VD_VENDOR = 0x5359  # "SY"：本程序创建的虚拟显示器
 VD_PRODUCT = 0x0001
 VD_NAME = "synneu virtual display"
+# 没接显示器时 macOS 自己生成的虚拟屏幕（"unkn" / "virt"）：厂商号非 0，也报告尺寸，只能按编号认
+SYSTEM_VIRTUAL = (0x756E6B6E, 0x76697274)
 MODE = os.environ.get("VIRTUAL_DISPLAY", "auto").strip().lower()
 try:
     VD_W, VD_H = (int(x) for x in os.environ.get("VIRTUAL_DISPLAY_SIZE", "1920x1080").lower().split("x"))
@@ -68,10 +70,13 @@ def list_displays() -> list[dict]:
             continue
         b = Quartz.CGDisplayBounds(d)
         vendor = int(Quartz.CGDisplayVendorNumber(d))
+        model = int(Quartz.CGDisplayModelNumber(d))
         w_mm, h_mm = Quartz.CGDisplayScreenSize(d)
-        ours = vendor == VD_VENDOR and int(Quartz.CGDisplayModelNumber(d)) == VD_PRODUCT
+        ours = (vendor, model) == (VD_VENDOR, VD_PRODUCT)
+        known_virtual = ours or (vendor, model) == SYSTEM_VIRTUAL
         # 物理显示器有 EDID（厂商号非 0）并报告实际尺寸；虚拟显示器（本程序、屏幕共享、DeskPad 等）尺寸为 0
-        physical = bool(Quartz.CGDisplayIsBuiltin(d)) or (not ours and vendor != 0 and w_mm > 0 and h_mm > 0)
+        physical = bool(Quartz.CGDisplayIsBuiltin(d)) or (
+            not known_virtual and vendor != 0 and w_mm > 0 and h_mm > 0)
         out.append({
             "id": int(d),
             "kind": "physical" if physical else "virtual",
@@ -80,7 +85,7 @@ def list_displays() -> list[dict]:
             "main": bool(Quartz.CGDisplayIsMain(d)),
             "asleep": bool(Quartz.CGDisplayIsAsleep(d)),
             "vendor": f"0x{vendor:x}",
-            "model": f"0x{int(Quartz.CGDisplayModelNumber(d)):x}",
+            "model": f"0x{model:x}",
             "bounds": [b.origin.x, b.origin.y, b.size.width, b.size.height],
             "size_mm": [round(w_mm), round(h_mm)],
         })

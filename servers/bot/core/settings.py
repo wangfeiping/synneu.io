@@ -51,6 +51,8 @@ def _names(v) -> set[str]:
 KEYS = {"user", "display_name", "model", "vision_model", "system_prompt", "other_bots", "allowed_users", "brain", "tools", "confirm",
         "claude_code", "work_dir", "agents", "voice"}
 
+if os.environ.get("BOT_PROFILE"):      # 同一台机器上的第二个 bot：自己的账号和目录写在 .env.<配置名>，其余沿用 .env
+    load_env(ROOT / f".env.{os.environ['BOT_PROFILE']}")
 load_env(ROOT / ".env")
 PROFILE = os.environ.get("BOT_PROFILE", "")
 if not PROFILE:
@@ -70,13 +72,13 @@ LLM_MODEL: str = _p.get("model") or "chat-default"
 VISION_MODEL: str = _p.get("vision_model") or ""
 STATE_DIR = Path(os.path.expanduser(os.environ.get("STATE_DIR") or str(ROOT / "state")))
 # 其他 AI 账号：它们的消息不触发回复，除非明确提到本 bot，避免 AI 之间无限对话
-OTHER_BOTS = _names(_p.get("other_bots") or "qwen,claude,voice,mac,ubuntu") - {LOCALPART}
+OTHER_BOTS = _names(_p.get("other_bots") or "qwen,claude,voice,mac,ubuntu,claude-code") - {LOCALPART}
 SYSTEM_PROMPT: str = (_p.get("system_prompt") or "你是一个乐于助人的 AI 助手。").strip().replace("{name}", DISPLAY_NAME)
 
 # ── 操作本机 ──
 ALLOWED_USERS = _names(_p.get("allowed_users"))
 TOOLS: list[str] = list(_p.get("tools") or [])
-BRAIN: str = (_p.get("brain") or ("local" if TOOLS else "none")).lower()   # none | local（本地模型 + tools）| zeroclaw
+BRAIN: str = (_p.get("brain") or ("local" if TOOLS else "none")).lower()   # none | local（本地模型 + tools）| zeroclaw | claude（tmux 里的 Claude Code）
 CLAUDE_CODE = str(_p.get("claude_code") or "").lower() in ("1", "true", "yes", "on")
 CONFIRM_MODE: str = _p.get("confirm") or "risky"                            # risky | always | never
 WORK_DIR = os.path.expanduser(_p.get("work_dir") or "~")
@@ -86,8 +88,8 @@ if {"macos", "desktop"} & set(TOOLS):
     SYSTEM_PROMPT += "\n\n" + MOUSE_FIRST
 OPERATOR = bool(AGENTS or TOOLS or CLAUDE_CODE or BRAIN != "none")
 
-if BRAIN not in ("none", "local", "zeroclaw"):
-    raise SystemExit(f"brain 只能是 none / local / zeroclaw，现在是 {BRAIN}")
+if BRAIN not in ("none", "local", "zeroclaw", "claude"):
+    raise SystemExit(f"brain 只能是 none / local / zeroclaw / claude，现在是 {BRAIN}")
 if CONFIRM_MODE not in ("risky", "always", "never"):
     raise SystemExit(f"confirm 只能是 risky / always / never，现在是 {CONFIRM_MODE}")
 if OPERATOR and not ALLOWED_USERS:
