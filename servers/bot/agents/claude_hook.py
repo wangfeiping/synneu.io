@@ -43,7 +43,7 @@ def record() -> None:
     out = {
         "time": time.time(), "event": event, "session": session, "pane": pane, "cwd": data.get("cwd"),
         "type": data.get("notification_type"), "message": data.get("message"),
-        "last": (data.get("last_assistant_message") or "")[:4000] if event == "Stop" else None,
+        "last": (data.get("last_assistant_message") or "")[:15000] if event == "Stop" else None,
         "questions": (data.get("tool_input") or {}).get("questions") if event == "PreToolUse" else None,
     }
     EVENTS.parent.mkdir(parents=True, exist_ok=True)

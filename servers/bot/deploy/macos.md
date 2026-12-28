@@ -153,6 +153,18 @@ Mac 上不跑大模型：模型、语音识别和合成都经过 Ubuntu 上的 m
 
 注意：测试会用 `@test` 私聊 @mac，之后 Claude Code 的通知会发到测试房间；在你自己的会话里给 @mac 发一条消息即可改回来。
 
+## 直接和 Claude Code 对话（@claude-code）
+
+联系人 **Claude Code**：文字和电话都直接接到常驻的 claude 会话（`CLAUDE_CLI_AUTOSTART=1` 的 `claude-cli`），不经过 @mac 和 ZeroClaw。和终端、手机 Claude App（Remote Control）里是同一个对话。
+
+- 文字：发什么就送什么，可以多行，也可以用 `/clear`、`/compact` 等命令。Claude 提问或要确认时回复数字，`esc` 取消；「停」中断。这时发其他文字不会送进去，免得回车选中默认的“同意”。
+- 电话：Gemini Live 负责听和说（要设置 `VOICE_LIVE_MODEL`），把话转给 Claude，再转述回答；完整回答发到聊天里。批准说“确认 / 取消”，选项说“第几个”。挂断不会中断 Claude。
+- 在终端或 Claude App 里说的，回答也会发到这里；这个会话不再转发给 @mac，其他 tmux 会话照旧。
+- 它能做什么由 claude 自己的权限模式决定（现在是 auto，大多数操作不问），`CONFIRM_MODE` 管不到。只听 `ALLOWED_USERS`。
+
+安装：在 `server/` 运行 `install.sh` 建好账号后，把 `deploy/claude-code.env.example` 复制为 `bot/.env.claude-code`（权限 600），填上 `server/.env` 的 `CLAUDE_BOT_PASSWORD`，再运行 `install-macos.sh`。
+服务是 `io.synneu.claudebot.text` 和 `io.synneu.claudebot.voice`，状态在 `state/claude-code/`。
+
 ## 在 tmux 里运行的 Claude Code
 
 bot 可以转发 tmux 里 claude 的提问、确认和每轮的回答，你在聊天里直接回复（不经过模型，直接送进对应的会话）。

@@ -15,12 +15,13 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import AsyncIterator, Awaitable, Callable
 
-from core.settings import STATE_DIR
+from core.settings import ROOT
 
 log = logging.getLogger("bot.claude")
-EVENTS = STATE_DIR / "claude-events.jsonl"
+EVENTS = ROOT / "state" / "claude-events.jsonl"     # 和 claude_hook.py 一致，几个 bot 共用
+SESSION = os.environ.get("CLAUDE_CLI_SESSION") or "claude-cli"      # 常驻会话（scripts/claude_cli_keeper.sh）
 TMUX = shutil.which("tmux") or os.path.expanduser("~/.local/bin/tmux")
 DECOR_RE = re.compile(r"^[\s─╌━═│▔▁▎]*$")
 
@@ -63,6 +64,94 @@ def send_text(session: str, text: str) -> None:
 
 def send_key(session: str, key: str) -> None:
     tmux("send-keys", "-t", session, key)
+
+
+# ── 直接和一个会话对话（claude_chat.py、voice/claude_voice.py） ──
+
+RULE_RE = re.compile(r"^\s*─{20,}")
+
+
+def _screen(session: str) -> list[str] | None:
+    r = tmux("capture-pane", "-p", "-J", "-t", f"={session}:")
+    return [ln.rstrip() for ln in r.stdout.splitlines() if ln.strip()] if r.returncode == 0 else None
+
+
+def parse_state(rows: list[str]) -> str:
+    """working 正在做 / ready 可以输入 / dialog 其他（在提问、要确认、开着菜单、还没启动好）：这时发文字加回车会选中默认项。"""
+    rules = [i for i, ln in enumerate(rows) if RULE_RE.match(ln)]
+    if len(rules) < 2 or not rows[rules[-2] + 1].lstrip().startswith("❯"):   # 输入框夹在最后两条横线中间
+        return "dialog"
+    return "working" if any("esc to interrupt" in ln for ln in rows[rules[-1] + 1:]) else "ready"
+
+
+def state(session: str) -> str:
+    rows = _screen(session)
+    return "none" if rows is None else parse_state(rows)
+
+
+def parse_dialog(rows: list[str]) -> str:
+    rules = [i for i, ln in enumerate(rows) if RULE_RE.match(ln)]
+    body = rows[rules[-1] + 1:] if rules else rows
+    return "\n".join(ln for ln in body[-40:] if not HINT_RE.search(ln) and not DECOR_RE.match(ln))
+
+
+def dialog(session: str) -> str:
+    return parse_dialog(_screen(session) or [])
+
+
+def is_permission(dialog: str) -> bool:
+    """第一项是 Yes 的确认框（提问和其他菜单不算）。"""
+    return bool(re.search(r"^[\s❯]*1\.\s*Yes\b", dialog, re.M))
+
+
+async def submit(session: str, text: str) -> str:
+    """把一段话（可以多行）交给 claude。返回发送前的状态；是 dialog / none 时没有发送。"""
+    st = await asyncio.to_thread(state, session)
+    if st in ("dialog", "none"):
+        return st
+
+    def paste() -> None:
+        # 用粘贴而不是逐键输入：换行不会被当成回车。去掉控制字符，免得提前结束粘贴、变成按键
+        clean = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text.replace("\r\n", "\n"))
+        buf = f"bot-{os.getpid()}"
+        subprocess.run([TMUX, "load-buffer", "-b", buf, "-"], input=clean, text=True, timeout=5, check=True)
+        subprocess.run([TMUX, "paste-buffer", "-p", "-d", "-b", buf, "-t", f"={session}:"], timeout=5, check=True)
+    await asyncio.to_thread(paste)
+    await asyncio.sleep(0.5)
+    await asyncio.to_thread(send_key, f"={session}:", "Enter")
+    return st
+
+
+async def follow(session: str, events: asyncio.Queue) -> AsyncIterator[tuple[str, str]]:
+    """跟着这一轮直到结束：("dialog", 内容) 可以有多次；最后是 ("done", 回答)、("idle", 屏幕) 或 ("gone", "")。
+
+    idle：回到了输入状态却没有 Stop 事件（被中断、出错，或 /clear 这类不产生回答的命令）。
+    """
+    quiet, seen, told = 0, "", ""
+    while True:
+        try:
+            e = await asyncio.wait_for(events.get(), 1)
+            if e["event"] == "Stop":
+                yield "done", (e.get("last") or "").strip()
+                return
+        except asyncio.TimeoutError:
+            pass
+        rows = await asyncio.to_thread(_screen, session)
+        if rows is None:
+            yield "gone", ""
+            return
+        st = parse_state(rows)
+        quiet = quiet + 1 if st == "ready" else 0
+        if quiet >= 6:
+            yield "idle", await asyncio.to_thread(capture, session, 12)
+            return
+        if st != "dialog":
+            seen = told = ""
+        elif (text := parse_dialog(rows)) != seen:
+            seen = text                  # 等界面画完
+        elif text != told:
+            told = text
+            yield "dialog", text
 
 
 def format_questions(questions) -> str:

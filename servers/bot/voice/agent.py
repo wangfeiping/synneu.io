@@ -29,14 +29,19 @@ from core.settings import (
 )
 
 if OPERATOR:
+    from agents.notify import set_notify_room
     from tools import screen_capture
     from voice import operator_agents
     from voice.screen_share import ScreenShare
 LIVE = VOICE.get("live") or ""
 if LIVE:
-    if BRAIN != "zeroclaw":
-        raise SystemExit("voice.live 要和 brain: zeroclaw 一起用")
+    if BRAIN not in ("zeroclaw", "claude"):
+        raise SystemExit("voice.live 要和 brain: zeroclaw 或 claude 一起用")
     from voice import live_agent
+elif BRAIN == "claude":
+    raise SystemExit("brain: claude 的通话要设置 voice.live（VOICE_LIVE_MODEL）")
+if BRAIN == "claude":
+    from voice.claude_voice import ClaudeLiveAgent
 
 log = logging.getLogger("bot.voice")
 logging.getLogger().handlers.clear()         # livekit 有自己的日志输出（子进程的也由它转发），避免每行出现两次
@@ -140,7 +145,9 @@ async def entrypoint(ctx: JobContext) -> None:
     )
 
     if LIVE:
-        agent = live_agent.LiveAgent(poster, caller)
+        agent = (ClaudeLiveAgent if BRAIN == "claude" else live_agent.LiveAgent)(poster, caller)
+        if BRAIN == "claude" and matrix_room:
+            set_notify_room(matrix_room)       # 完整的回答由文字端发到这个会话
         session.on("user_input_transcribed", agent.heard)
         ctx.add_shutdown_callback(agent.aclose)
     elif ZEROCLAW:
@@ -180,7 +187,7 @@ async def entrypoint(ctx: JobContext) -> None:
         # 每轮延迟：用户侧 = 断句 / 转写耗时；AI 侧 = 模型首字、合成首包
         m = {k: round(v, 3) for k, v in (getattr(item, "metrics", None) or {}).items() if k.endswith(("_delay", "_ttft", "_ttfb"))}
         log.info("turn %s: %s %s", role, text[:60], m)
-        if role == "assistant" and OPERATOR and not ZEROCLAW:
+        if role == "assistant" and OPERATOR and not ZEROCLAW and not LIVE:
             asyncio.create_task(operator_agents.check_claim(session, agent, text))
         if poster:
             if getattr(item, "interrupted", False):

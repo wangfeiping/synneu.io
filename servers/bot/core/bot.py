@@ -196,7 +196,9 @@ async def login() -> None:
 
 async def main() -> None:
     operator = None
-    if OPERATOR:
+    if BRAIN == "claude":
+        from agents import claude_chat as operator
+    elif OPERATOR:
         from agents import host_operator as operator  # 只聊天的镜像里没有这个目录
     await login()
     log.info("logged in as %s (profile=%s, model=%s, brain=%s, allowed_users=%s)", MX_USER, PROFILE, LLM_MODEL, BRAIN,

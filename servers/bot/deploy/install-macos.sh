@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 DIR=$(pwd)
 LA=~/Library/LaunchAgents
 LOGS=~/Library/Logs/synneu
-SERVICES=(io.synneu.macbot.display io.synneu.macbot.text io.synneu.macbot.voice io.synneu.mouse io.synneu.zeroclaw io.synneu.claude-cli)
+SERVICES=(io.synneu.macbot.display io.synneu.macbot.text io.synneu.macbot.voice io.synneu.claudebot.text io.synneu.claudebot.voice io.synneu.mouse io.synneu.zeroclaw io.synneu.claude-cli)
 ZC_BIN=${ZEROCLAW_BIN:-$HOME/.local/bin/zeroclaw}
 
 if [[ ${1:-} == uninstall ]]; then
@@ -129,6 +129,11 @@ if [[ -x "$HOME/Applications/Synneu Mouse.app/Contents/MacOS/mouse" ]]; then
 fi
 write_plist io.synneu.macbot.text  "$DIR/.venv/bin/python" "$DIR/main.py"
 write_plist io.synneu.macbot.voice "$DIR/.venv/bin/python" -m voice.agent start
+# @claude-code：直接和常驻的 claude 会话对话（见 deploy/macos.md）
+if [[ -f .env.claude-code ]]; then
+  write_plist io.synneu.claudebot.text  /usr/bin/env BOT_PROFILE=claude-code "$DIR/.venv/bin/python" "$DIR/main.py"
+  write_plist io.synneu.claudebot.voice /usr/bin/env BOT_PROFILE=claude-code "$DIR/.venv/bin/python" -m voice.agent start
+fi
 
 echo "✔ 已启动。日志：tail -f $LOGS/*.log"
 echo "  首次运行时 macOS 会请求权限（见 README“macOS 权限”）。"

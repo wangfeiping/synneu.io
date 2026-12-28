@@ -1,0 +1,10 @@
+# @claude-code：直接和 Mac mini 上常驻的 Claude Code 会话对话（由 launchd 启动，账号写在 .env.claude-code，见 deploy/macos.md）
+# 和 @claude（经网关调用 Claude API，只聊天）不是一回事。它用本人的登录，只能给本人用
+user: "${CLAUDE_BOT_USER:-@claude-code:synneu.io}"
+display_name: Claude Code
+allowed_users: "${ALLOWED_USERS}"
+brain: claude
+voice:
+  agent_name: claude-code-ai        # 对应 rtc-auth 的 VOICE_AGENTS
+  live: "${VOICE_LIVE_MODEL:-}"     # 必须设置：由它听和说，话转给 Claude Code
+  greeting: "你好，已经接通 Claude Code，请说。"
