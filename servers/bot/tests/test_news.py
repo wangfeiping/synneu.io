@@ -226,6 +226,32 @@ def test_tiktok_sources(monkeypatch):
         news.find("天気予報", "ja", "@cnn")
 
 
+def test_tiktok_keywords(monkeypatch):
+    now, asked = news.time.time(), []
+    def account(name, title, verified=True, at=60):
+        v = {"id": str(int(now - at) << 32), "desc": title, "authorUniqueId": name}
+        return f'<script id="__FRONTITY_CONNECT_STATE__" type="application/json">{json.dumps({"a": {"userInfo": {"verified": verified}, "videoList": [v]}})}</script>'
+    pages = {"@lameteo": account("lameteo", "Bulletin météo : la pluie arrive dans le nord de la France"),
+             "@fan": account("fan", "La météo est vraiment mauvaise dans toute la France", verified=False),
+             "@vieux": account("vieux", "La météo du week-end dans toute la France", at=99999999),
+             "@foot": account("foot", "Le match de football est reporté dans le nord de la France"),
+             "@russe": account("russe", "Прогноз погоды на выходные meteo")}
+    tag = {"a": {"videoList": [{"id": "1", "desc": "x", "authorUniqueId": n[1:]} for n in pages]}}
+    def get(url, lang):
+        asked.append(news.urllib.parse.unquote(url.rsplit("/embed/", 1)[1]))
+        if asked[-1] == "tag/vide":
+            raise OSError
+        return pages.get(asked[-1]) or f'<script id="__FRONTITY_CONNECT_STATE__" type="application/json">{json.dumps(tag)}</script>'
+    monkeypatch.setattr(news, "_get", get)
+    out = news.find("météo France", "fr", "#Météo, #vide")
+    assert asked[0].startswith("tag/") and "/@lameteo/video/" in out
+    assert not any(f"@{n}" in out for n in ("fan", "vieux", "foot", "russe"))    # 没认证、太旧、无关、语言不对
+    with pytest.raises(news.Bad, match="不要自己换成 YouTube"):
+        news.find("météo", "fr", "#vide")
+    with pytest.raises(news.Bad, match="没有写关键词"):
+        news.find("météo", "fr", "#")
+
+
 def test_tiktok_japanese(monkeypatch):
     now, asked = news.time.time(), []
     def get(url, lang):
