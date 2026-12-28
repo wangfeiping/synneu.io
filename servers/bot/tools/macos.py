@@ -425,7 +425,7 @@ def list_media(folder: str = "") -> ToolResult:
 @tool("找最近一天的新闻视频（YouTube）和报道，返回标题、来源、时间、简介、网址。做新闻简报时先调用它。", optional=("language", "source"),
       topic={"type": "string", "description": "主题，用新闻的语言写，例如英文财经写 business news"},
       language={"type": "string", "description": "视频里说话的语言，不是字幕的语言。默认 en；中文 zh，日语 ja，法语 fr，俄语 ru，德语 de，希腊语 el"},
-      source={"type": "string", "description": "用户说用 TikTok 时写 tiktok；指定了 TikTok 账号写 @账号。不写是 YouTube 和新闻网站"})
+      source={"type": "string", "description": "用户说用 TikTok 时写 tiktok；用户说出了 TikTok 账号才写 @账号，不要自己猜；没有合适的频道时写 #关键词，在 TikTok 上按关键词找，例如 #météo #météofrance。不写是 YouTube 和新闻网站。用户指定了网站就不能换成别的"})
 def find_news(topic: str, language: str = "en", source: str = "") -> ToolResult:
     from tools import news
     try:

@@ -63,7 +63,8 @@ def _marked(img: Image.Image, x: float, y: float, size: tuple[int, int], k: floa
 
 def spot(img: Image.Image, x: float, y: float, target: str) -> tuple[bool, str]:
     """归一化坐标那里是不是 target：(是不是, 那里是什么)。很少放错，但常把对的说成不是（正中间是人脸、一个字母、空白时）。"""
-    return _json(gateway.ask_image_sync(_marked(img, x, y, (360, 240), 3, 45, 110), SPOT.format(target), temperature=0), "match")
+    # 只放大 1.5 倍：真实截图实测（Gemini 3.1 Flash-Lite）误拒和误放行都没有变多，图更小
+    return _json(gateway.ask_image_sync(_marked(img, x, y, (360, 240), 1.5, 22, 55), SPOT.format(target), temperature=0), "match")
 
 
 def hits(img: Image.Image, x: float, y: float, target: str) -> bool:

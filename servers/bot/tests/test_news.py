@@ -220,8 +220,14 @@ def test_tiktok_sources(monkeypatch):
     asked.clear()
     news.find("news", "ja", "@nhk")
     assert asked == ["nhk"]
-    with pytest.raises(news.Bad, match="账号"):
-        news.find("news", "ja", "tiktok")
+    asked.clear()
+    assert "没有按主题筛选" in news.find("最新ニュース", "ja", "tiktok") and asked == news.TIKTOK_JA
+    asked.clear()
+    out = news.find("天気", "ja", "tiktok")       # 天气主题只要标题讲天气的（假视频的标题是账号名）
+    assert "@weathernewslive" in out and "@ntv.news" not in out
+    assert asked == [news.TIKTOK_JA_WEATHER, *news.TIKTOK_JA]
+    with pytest.raises(news.Bad, match="没有法语的.*不要自己猜账号"):
+        news.find("news", "fr", "tiktok")
 
 
 def test_tiktok_ratio(monkeypatch):
