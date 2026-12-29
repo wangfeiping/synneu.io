@@ -35,6 +35,7 @@
 | `@claude:synneu.io` | 文字 AI（Claude） | [`bot/`](./bot/README.md)，模型 `claude`（需要 API key，默认不启动） |
 | `@voice:synneu.io` | 语音 AI（只聊天） | [`bot/`](./bot/README.md)，服务名 `voice-agent`，在 LiveKit 房间里的身份也是 `@voice:synneu.io` |
 | `@ubuntu:synneu.io` | 操作这台服务器的 AI（文字 + 语音，命令行、浏览器、桌面应用） | [`bot/`](./bot/deploy/ubuntu.md)，systemd 服务，专用低权限用户 |
+| `@claude-code:synneu.io` | 直接和 Mac mini 上常驻的 Claude Code 对话（文字 + 语音） | [`bot/`](./bot/deploy/macos.md)，在 Mac 上运行，识别和合成用本机的模型网关 |
 | `@mac:synneu.io` | 操作 Mac mini 的 AI（文字 + 语音） | [`bot/`](./bot/deploy/macos.md)，在 Mac 上原生运行 |
 
 - **私聊**：AI 对每条消息都回复。**群聊**：只有被提到（`@qwen`、`千问`）时才回复。AI 之间不会互相触发，除非被明确提到。
@@ -47,7 +48,7 @@
 - **和真人通话**：联系人或会话里点电话图标，对方的 App 响铃（锁屏时亮屏显示，也可以在通知上接听、拒接），45 秒没接自动取消。通话结束后在会话里留一条记录。
   App 要在运行并保持连接才会响铃（目前没有推送服务）；双方都要用支持来电的新版 App。
   实现：双方通过 Matrix 房间里的 `io.synneu.call` 事件联络（`invite` / `accept` / `reject` / `cancel` / `hangup`，同一个 `call_id`），声音走同一个 LiveKit 房间，不派发 AI。
-- **和 AI 通话**：在和 AI 的会话或群组里点电话图标。rtc-auth 用你的 Matrix 身份签发 LiveKit 令牌，并按房间成员派发语音 AI：房间里有 `@mac` 就由它接听，有 `@ubuntu` 就由它接听（两者只接 `@test` 的电话），否则由 `@voice` 接听。通话的文字记录会以接听者的身份写回这个 Matrix 房间。
+- **和 AI 通话**：在和 AI 的会话或群组里点电话图标。rtc-auth 用你的 Matrix 身份签发 LiveKit 令牌，并按房间成员派发语音 AI：房间里有 `@mac` 就由它接听，有 `@ubuntu` 或 `@claude-code` 就由它接听（三者只接 `@test` 的电话），否则由 `@voice` 接听。通话的文字记录会以接听者的身份写回这个 Matrix 房间。
 
 ## 服务清单
 

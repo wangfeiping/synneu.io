@@ -328,6 +328,9 @@ class ZeroClawVoiceAgent(Agent):
 
         self.task = asyncio.create_task(run())
 
+    def progress(self) -> str:
+        return f"还在做，现在这一步是：{self.step}。" if self.step else "还在想怎么做，没有做完。"
+
     async def _carry_on(self, heard: int) -> None:
         """回答被声音打断、之后没有识别出话（杂音）：接着念任务的结果。"""
         await asyncio.sleep(2.5)
@@ -352,7 +355,7 @@ class ZeroClawVoiceAgent(Agent):
         q = self.queue
         if self.report:
             self.report = False
-            yield f"还在做，现在这一步是：{self.step}。" if self.step else "还在想怎么做，没有做完。"
+            yield self.progress()
             self.filler_said = True
         finished = False
         try:

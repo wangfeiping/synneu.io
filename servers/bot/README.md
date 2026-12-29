@@ -9,6 +9,7 @@
 | `voice` | @voice | Ubuntu 容器 | 只聊天（语音通话） |
 | `ubuntu` | @ubuntu | Ubuntu 本机，专用低权限用户 | 操作服务器（文字、语音），见 [`deploy/ubuntu.md`](./deploy/ubuntu.md) |
 | `mac` | @mac | Mac mini 原生 | 操作 Mac、转发 Claude Code、语音，见 [`deploy/macos.md`](./deploy/macos.md) |
+| `claude-code` | @claude-code | Mac mini 原生 | 直接和 Mac 上常驻的 Claude Code 对话（文字、语音），见 [`deploy/macos.md`](./deploy/macos.md) |
 
 ```
 main.py             启动文字端（BOT_PROFILE 指定配置）；语音端是 python -m voice.agent start

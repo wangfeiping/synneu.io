@@ -29,6 +29,7 @@ from core.settings import (
 )
 
 if OPERATOR:
+    from agents.notify import set_notify_room
     from tools import screen_capture
     from voice import operator_agents
     from voice.screen_share import ScreenShare
@@ -37,6 +38,9 @@ log = logging.getLogger("bot.voice")
 logging.getLogger().handlers.clear()         # livekit 有自己的日志输出（子进程的也由它转发），避免每行出现两次
 TTS_VOICE = os.environ.get("TTS_VOICE", "")  # 空 = speech 服务的默认说话人
 ZEROCLAW = BRAIN == "zeroclaw"
+CLAUDE = BRAIN == "claude"      # 通话直接接到常驻的 Claude Code，见 claude_voice.py
+if CLAUDE:
+    from voice.claude_voice import ClaudeVoiceAgent
 if not VOICE.get("agent_name"):
     raise SystemExit(f"profiles/{PROFILE}.yaml 没有 voice.agent_name：这个 bot 不接听通话")
 
@@ -123,12 +127,17 @@ async def entrypoint(ctx: JobContext) -> None:
             "turn_detection": "vad",
             "endpointing": {"min_delay": float(os.environ.get("ENDPOINT_MIN_DELAY", "0.2")), "max_delay": 2.0},
             "interruption": {"enabled": True, "mode": "vad", "min_duration": 0.4},
-            # ZeroClaw 会执行操作：不能在用户说完之前抢先生成（预生成时 on_user_turn_completed 还没运行，拿不到这句话）
-            **({"preemptive_generation": {"enabled": False}} if ZEROCLAW else {}),
+            # ZeroClaw、Claude Code 会执行操作：不能在用户说完之前抢先生成（预生成时 on_user_turn_completed 还没运行，拿不到这句话）
+            **({"preemptive_generation": {"enabled": False}} if ZEROCLAW or CLAUDE else {}),
         },
     )
 
-    if ZEROCLAW:
+    if CLAUDE:
+        agent = ClaudeVoiceAgent(poster, caller)
+        if matrix_room:
+            set_notify_room(matrix_room)       # 完整的回答由文字端发到这个会话
+        ctx.add_shutdown_callback(agent.aclose)
+    elif ZEROCLAW:
         agent = operator_agents.ZeroClawVoiceAgent(poster, caller)
         ctx.add_shutdown_callback(agent.aclose)
     elif OPERATOR:
@@ -158,9 +167,9 @@ async def entrypoint(ctx: JobContext) -> None:
         # 每轮延迟：用户侧 = 断句 / 转写耗时；AI 侧 = 模型首字、合成首包
         m = {k: round(v, 3) for k, v in (getattr(item, "metrics", None) or {}).items() if k.endswith(("_delay", "_ttft", "_ttfb"))}
         log.info("turn %s: %s %s", role, text[:60], m)
-        if role == "assistant" and OPERATOR and not ZEROCLAW:
+        if role == "assistant" and OPERATOR and not ZEROCLAW and not CLAUDE:
             asyncio.create_task(operator_agents.check_claim(session, agent, text))
-        if poster:
+        if poster and not (CLAUDE and role == "assistant"):     # Claude 的完整回答由文字端发，不重复
             if getattr(item, "interrupted", False):
                 text += " …（被打断）"
             who = "🎙 你" if role == "user" else f"🔊 {DISPLAY_NAME if OPERATOR else 'AI'}"

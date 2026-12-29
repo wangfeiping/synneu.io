@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 创建账号：.env 的 TEST_USER（普通用户）+ AI 账号（qwen / claude / voice / mac / ubuntu）。
+# 创建账号：.env 的 TEST_USER（普通用户）+ AI 账号（qwen / claude / voice / mac / ubuntu / claude-code）。
 # 可重复执行。
 #   ./scripts/create-users.sh                 # 按 .env 创建
 #   ./scripts/create-users.sh <用户名> [密码]   # 另外再建一个普通账号
@@ -36,6 +36,7 @@ register "$CLAUDE_BOT_USER" "$CLAUDE_BOT_PASSWORD" no
 register "$VOICE_BOT_USER" "$VOICE_BOT_PASSWORD" no
 register "$MAC_BOT_USER" "$MAC_BOT_PASSWORD" no
 register "$UBUNTU_BOT_USER" "$UBUNTU_BOT_PASSWORD" no
+register "$CLAUDE_CODE_BOT_USER" "$CLAUDE_CODE_BOT_PASSWORD" no
 
 echo "▶ 重启 AI 服务以完成登录"
 docker compose restart qwen-bot voice-agent >/dev/null

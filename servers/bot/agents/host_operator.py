@@ -25,7 +25,7 @@ from agents.zeroclaw import Permission, SessionStore, ToolCall, TurnHandlers, Ze
 from agents.zeroclaw_bridge import STOP_RE, USE_ZEROCLAW, console, permission_action, tool_action
 from core import gateway
 from core.bot import is_dm, mx, recent_messages, visible_body
-from core.settings import AGENTS, CLAUDE_CODE, MX_USER, ALLOWED_USERS, STATE_DIR, SYSTEM_PROMPT, TOOLS
+from core.settings import AGENTS, CLAUDE_CODE, MX_USER, ALLOWED_USERS, ROOT, STATE_DIR, SYSTEM_PROMPT, TOOLS
 from policy import audit
 
 log = logging.getLogger("bot.operator")
@@ -343,13 +343,14 @@ async def history(room_id: str) -> list[dict]:
 claude_waiting: dict[str, str] = {}   # 房间 → 正在等你回应的 claude 会话
 claude_state = {"last": None}         # 最近有动静的 claude 会话
 claude_notified: dict[str, float] = {}
+CLAUDE_HAS_CHAT = (ROOT / ".env.claude-code").exists()     # 常驻会话有自己的联系人 @claude-code：不在这里重复转发
 CLAUDE_TO_RE = re.compile(r"^\s*(claude[\w-]*)\s*[:：]\s*(.+)$", re.S | re.I)
 CLAUDE_KEY_RE = re.compile(r"^\s*([1-9]|esc)\s*$", re.I)
 
 
 async def on_claude_event(e: dict) -> None:
     room, sess = notify_room(), e.get("session")
-    if not room or not sess:
+    if not room or not sess or (sess == claude_code.SESSION and CLAUDE_HAS_CHAT):
         return
     claude_state["last"] = sess
     if e["event"] == "Stop":
